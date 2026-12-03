@@ -424,7 +424,8 @@ public class DialogPanelAndVersionTests
         Assert.Equal("0.4.21", ProductVersion.Display(new Version(0, 4, 21, 0)));
         Assert.Equal("0.4.22", ProductVersion.Display(new Version(0, 4, 22, 0)));
         Assert.Equal("0.4.23", ProductVersion.Display(new Version(0, 4, 23, 0)));
-        Assert.Equal("0.4.23", ProductVersion.Display(null));
+        Assert.Equal("0.4.24", ProductVersion.Display(new Version(0, 4, 24, 0)));
+        Assert.Equal("0.4.24", ProductVersion.Display(null));
         Assert.True(ProductVersion.Compare("0.4.11", "0.4.12") < 0);
         Assert.True(ProductVersion.Compare("0.4.12", "0.4.13") < 0);
         Assert.True(ProductVersion.Compare("0.4.13", "0.4.14") < 0);
@@ -437,6 +438,7 @@ public class DialogPanelAndVersionTests
         Assert.True(ProductVersion.Compare("0.4.20", "0.4.21") < 0);
         Assert.True(ProductVersion.Compare("0.4.21", "0.4.22") < 0);
         Assert.True(ProductVersion.Compare("0.4.22", "0.4.23") < 0);
+        Assert.True(ProductVersion.Compare("0.4.23", "0.4.24") < 0);
         Assert.Equal("0.4.10.0", ProductVersion.AssemblyVersion("v0.4.10"));
         Assert.Equal("0.4.11.0", ProductVersion.AssemblyVersion("v0.4.11"));
         Assert.Equal("0.4.12.0", ProductVersion.AssemblyVersion("v0.4.12"));
@@ -451,6 +453,7 @@ public class DialogPanelAndVersionTests
         Assert.Equal("0.4.21.0", ProductVersion.AssemblyVersion("v0.4.21"));
         Assert.Equal("0.4.22.0", ProductVersion.AssemblyVersion("v0.4.22"));
         Assert.Equal("0.4.23.0", ProductVersion.AssemblyVersion("v0.4.23"));
+        Assert.Equal("0.4.24.0", ProductVersion.AssemblyVersion("v0.4.24"));
         Assert.Equal("0.4.10.0", ProductVersion.AssemblyVersion("0.4.10"));
         Assert.False(ProductVersion.TryParse("0.4", out _));
     }

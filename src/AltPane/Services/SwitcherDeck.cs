@@ -35,7 +35,14 @@ internal sealed class SwitcherDeck
     public void Attach(Action<SwitcherWindow> bind)
     {
         _bind = bind;
-        EnsureDispatcher();
+        var dispatcher = EnsureDispatcher().Dispatcher;
+        ProcessFootprint.IdleHook = () => dispatcher.BeginInvoke(() =>
+        {
+            if (IsVisible) return;
+            foreach (var window in All().ToList())
+                window.ReleaseIdleVisuals();
+            ThreadPool.QueueUserWorkItem(_ => ProcessFootprint.RunIdleTrim());
+        });
         try
         {
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaysChanged;
@@ -145,13 +152,13 @@ internal sealed class SwitcherDeck
         finally
         {
             foreach (var window in windows)
-            {
-                window.ReleaseIdleVisuals();
                 window.PopGuard();
-            }
         }
         _click = null;
         IconLoader.ReleaseIdle();
+        // The realized rows stay while the switcher is hidden, so the next open edits them in
+        // place instead of building every row from its template again. They are dropped, and
+        // memory returned, only after a long idle (see ProcessFootprint.IdleTrimDelay).
         ProcessFootprint.ScheduleTrim();
     }
 

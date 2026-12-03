@@ -717,6 +717,11 @@ public partial class SwitcherWindow : Window
         Height = height;
         var reveal = !IsVisible;
         if (reveal) Opacity = 0;
+        // Show() maps the window before WPF has laid out or rendered it, so the frame and
+        // background reached the screen first and the rows a moment later. Opacity does not
+        // help (it is ignored without AllowsTransparency), so the window stays DWM-cloaked
+        // until the first frame with content has been handed to the compositor.
+        var cloaking = reveal && !offscreen && TryCloak(new WindowInteropHelper(this).EnsureHandle());
         ShowActivated = false;
         if (!IsVisible) Show();
         UpdateLayout();
@@ -729,6 +734,7 @@ public partial class SwitcherWindow : Window
         if (offscreen)
         {
             NativeMethods.SetWindowPos(hwnd, NativeMethods.HwndBottom, -32000, -32000, physicalW, physicalH, NativeMethods.SwpNoActivate | NativeMethods.SwpShowWindow);
+            Uncloak();
             return;
         }
 
@@ -746,17 +752,78 @@ public partial class SwitcherWindow : Window
             Top = origin.Y;
         }
         if (reveal) Opacity = 1;
+        if (reveal) ScheduleReveal(cloaking);
         if (!activate) return;
         Activate();
         if (NativeMethods.GetForegroundWindow() != hwnd)
             WindowActions.TryActivate(hwnd);
     }
 
+    bool _cloaked;
+    int _cloakGeneration;
+
+    /// <summary>Raised once the first frame with content has been committed and the window is uncloaked.</summary>
+    public event Action? ContentRevealed;
+
+    bool TryCloak(nint hwnd)
+    {
+        if (hwnd == 0) return false;
+        try
+        {
+            var on = 1;
+            _cloaked = NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DwmwaCloak, ref on, sizeof(int)) == 0;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex);
+            _cloaked = false;
+        }
+        return _cloaked;
+    }
+
+    void Uncloak()
+    {
+        if (!_cloaked) return;
+        _cloaked = false;
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd == 0) return;
+            var off = 0;
+            NativeMethods.DwmSetWindowAttribute(hwnd, NativeMethods.DwmwaCloak, ref off, sizeof(int));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex);
+        }
+    }
+
+    /// <summary>
+    /// Layout is already done. The render pass WPF queued at Render priority runs before the
+    /// first hop, and the second hop (Loaded) runs once the Render queue is empty, so the frame
+    /// with rows is committed before DWM shows the window. A hide or a newer open cancels it.
+    /// </summary>
+    void ScheduleReveal(bool cloaked)
+    {
+        var generation = ++_cloakGeneration;
+        Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(() =>
+        {
+            if (generation != _cloakGeneration) return;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (generation != _cloakGeneration) return;
+                if (cloaked) Uncloak();
+                ContentRevealed?.Invoke();
+            }));
+        }));
+    }
+
     public void HideSwitcher()
     {
         StopFileDrag(notify: false);
+        _cloakGeneration++;
         if (IsVisible) Hide();
-        ReleaseIdleVisuals();
+        Uncloak();
     }
 
     /// <summary>Drop the realized row tree while the window is hidden. The next open fills it again.</summary>

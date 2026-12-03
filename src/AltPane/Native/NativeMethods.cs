@@ -97,6 +97,7 @@ internal static class NativeMethods
     public const int IconBig = 1;
     public const int IconSmall2 = 2;
     public const int DwmwaExtendedFrameBounds = 9;
+    public const int DwmwaCloak = 13;
     public const int DwmwaCloaked = 14;
     public const int DwmwaUseImmersiveDarkModeLegacy = 19;
     public const int DwmwaUseImmersiveDarkMode = 20;

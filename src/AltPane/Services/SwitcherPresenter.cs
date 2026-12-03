@@ -104,6 +104,7 @@ internal sealed class SwitcherPresenter
     void Bind(SwitcherWindow window)
     {
         window.IsCompanion = _deck.Owns;
+        window.ContentRevealed += OnContentRevealed;
         window.Hovered += handle =>
         {
             if (_session?.SelectHandle(handle) == true)
@@ -383,11 +384,19 @@ internal sealed class SwitcherPresenter
         var settings = _settings();
         _deck.Prepare(settings, _restore);
         NoteOpened();
+        var stage = System.Diagnostics.Stopwatch.StartNew();
         _deck.Render(BuildState());
+        var renderMs = stage.ElapsedMilliseconds;
+        stage.Restart();
         RevealDeck();
+        var revealMs = stage.ElapsedMilliseconds;
         var rows = _session?.All.Count ?? 0;
         if (OpenTiming.TryConsume(out var visibleMs))
+        {
+            _contentLogPending = true;
+            _openStages = $"render {renderMs} ms, show+layout {revealMs} ms, enumeration {_enumerationMs} ms, rows {rows}";
             AppLog.Info($"open hotkey→visible {visibleMs} ms, enumeration {_enumerationMs} ms, rows {rows}");
+        }
         if (snap.SearchMode) MaybeClaimKeyboard();
         QueueIcons();
         SyncSampler();
@@ -941,6 +950,20 @@ internal sealed class SwitcherPresenter
     {
         _hoverHighlight = enabled;
         _deck.SetHoverHighlight(enabled);
+    }
+
+    bool _contentLogPending;
+    string _openStages = "";
+
+    /// <summary>
+    /// The window is uncloaked only after the first frame with rows is committed, so this is
+    /// when the user first sees the switcher complete. Logged once per open.
+    /// </summary>
+    void OnContentRevealed()
+    {
+        if (!_contentLogPending) return;
+        _contentLogPending = false;
+        AppLog.Info($"open hotkey→content {OpenTiming.SinceLast()} ms ({_openStages})");
     }
 
     void RevealDeck() => _deck.Reveal(DragSwitcherPolicy.TakeForeground(NativeMethods.AnyMouseButtonDown()));
