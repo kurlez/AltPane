@@ -125,9 +125,9 @@ public class DragHoverTests
     }
 
     [Fact]
-    public void Defaults_are_on_at_700_ms_and_schema_is_12()
+    public void Defaults_are_on_at_700_ms_and_schema_is_at_least_12()
     {
-        Assert.Equal(12, AppSettings.CurrentSchema);
+        Assert.True(AppSettings.CurrentSchema >= 12);
         var defaults = AppSettings.CreateDefault();
         Assert.True(defaults.DragHoverActivate);
         Assert.Equal(700, defaults.DragHoverDwellMilliseconds);
@@ -150,7 +150,7 @@ public class DragHoverTests
         Assert.False(migrated.Settings.CombineTiledWindows);
 
         var keptPath = Path.Combine(directory, "kept.json");
-        File.WriteAllText(keptPath, """{ "version": 12, "dragHoverActivate": false, "dragHoverDwellMilliseconds": 400 }""");
+        File.WriteAllText(keptPath, """{ "version": 13, "dragHoverActivate": false, "dragHoverDwellMilliseconds": 400 }""");
         var kept = SettingsStore.Load(keptPath);
         Assert.False(kept.Migrated);
         Assert.False(kept.Settings.DragHoverActivate);

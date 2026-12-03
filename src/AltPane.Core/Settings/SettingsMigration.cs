@@ -32,6 +32,8 @@ namespace AltPane.Core.Settings;
 /// Schema 12 adds hover-to-activate during a file drag. The toggle defaults
 /// on, and the dwell defaults to 700 ms, when those keys are missing. An
 /// explicit off or a stored dwell is kept. The dwell is clamped to 300–2000 ms.
+/// Schema 13 adds the Bluetooth quick connect list in the tray menu. It is on
+/// when the key is missing. An explicit off is kept.
 /// </summary>
 public static class SettingsMigration
 {
@@ -114,6 +116,13 @@ public static class SettingsMigration
                 settings.DragHoverDwellMilliseconds = DragHoverDwell.DefaultMilliseconds;
             else
                 settings.DragHoverDwellMilliseconds = DragHoverDwell.Clamp(settings.DragHoverDwellMilliseconds);
+            changed = true;
+        }
+
+        if (stored < 13)
+        {
+            if (!Has(root, "bluetoothQuickConnect"))
+                settings.BluetoothQuickConnect = true;
             changed = true;
         }
 

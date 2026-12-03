@@ -10,6 +10,13 @@ Publishing steps, including winget and a future SignPath signature, are in [RELE
 
 ## Features
 
+**0.4.22** adds a Bluetooth quick-connect list. Right-click the tray icon and open
+**蓝牙设备 / Bluetooth devices**: paired devices, connected and most-used first, with a
+kind icon and battery when Windows reports it. Click a device to connect or disconnect it.
+**管理 / Manage** pins or hides devices. Settings has **蓝牙设备快捷连接 / Bluetooth quick
+connect**, on by default. See [Bluetooth devices](#bluetooth-devices-0422) and the
+[release notes](RELEASE_NOTES_v0.4.22.md).
+
 **0.4.21** lets you drop files into a window through the switcher. While dragging
 files from Explorer or the desktop, Alt+Tab still opens AltPane (without taking
 the foreground, so the drag is not cancelled). Hover over a window, a side-by-side
@@ -42,6 +49,40 @@ See [Requests and updates](#requests-and-updates-0419) and the [release notes](R
 - Settings are stored as JSON in `%APPDATA%\AltPane\settings.json`. A corrupt file is copied to `settings.json.bak` and defaults are loaded.
 - Pausing, exiting, or an unhandled exception removes the hook. If the process is killed, Windows drops the hook as well, so the native switcher works again.
 - Switcher windows are created at startup, one per monitor, and kept hidden. A background hook keeps the window list up to date, so opening paints that list instead of constructing a new window or walking every process. Icons are cached per executable. Each open writes one INFO line to `%APPDATA%\AltPane\altpane.log`: hotkey→visible milliseconds, enumeration milliseconds, and the row count. The working set is logged at startup and every 30 minutes.
+
+## Bluetooth devices (0.4.22)
+
+Right-click the tray icon, then **蓝牙设备 / Bluetooth devices**. The submenu lists paired
+classic Bluetooth devices (headphones, earbuds, speakers, keyboards, mice), read each time it
+opens. Order: pinned (📌) first, then connected (checked), then the devices you connect most
+often (each connect counts, with a 14-day half-life, plus a recency bonus), then the time
+Windows last used the device. The top eight are shown; the rest are under **更多设备 / More
+devices**. Each row has an icon for the device class, ` · 已连接` when connected, and
+` · 电量 80%` when Windows reports a battery level. Click a row (or select it and press
+Enter) to toggle it; a tray notification reports the result. **管理 / Manage** has 置顶 (pin)
+and 隐藏 (hide) for each device, and **打开 Windows 蓝牙设置** opens Windows Settings.
+
+How it connects, without administrator rights (each attempt is written to `altpane.log`):
+
+- Audio devices (headphones, earbuds, speakers): the Bluetooth audio driver's one-shot
+  `KSPROPSETID_BtAudio` properties (`ONESHOT_RECONNECT`, `ONESHOT_DISCONNECT`) on the device's
+  kernel-streaming audio filters, the same request the Windows sound flyout sends. If the state
+  does not change within about 6 seconds, connect falls back to `BluetoothSetServiceState`
+  (enable) on the audio services, and disconnect falls back to `IOCTL_BTH_DISCONNECT_DEVICE`
+  on the radio.
+- Other classic devices (keyboards, mice): connect asks `BluetoothSetServiceState` to enable
+  the HID service; most keyboards and mice reconnect by themselves when woken, so press a key
+  or move the mouse. Disconnect uses `IOCTL_BTH_DISCONNECT_DEVICE`.
+- Nothing is ever unpaired, and no service is ever disabled.
+
+Usage, pins and hides are stored in `%APPDATA%\AltPane\bluetooth.json`. AltPane also checks
+every three minutes which devices are connected, so devices you connect elsewhere move up too.
+Settings schema 13 adds `bluetoothQuickConnect` (on when missing; an explicit off is kept).
+
+Limits: Bluetooth Low Energy-only devices (many newer mice, keyboards and some earbuds' LE
+side) are not listed, because the classic Win32 API does not return them; use Windows
+Settings for those. A mouse or keyboard that is asleep or off cannot be connected from the PC,
+and one that is disconnected may reconnect by itself when you use it.
 
 ## File-drag hover (0.4.21)
 
@@ -251,7 +292,7 @@ The hook procedure only classifies the key and queues a small operation. Enumera
 dotnet test tests/AltPane.Tests/AltPane.Tests.csproj -c Release
 ```
 
-Covered without a Windows desktop session: file-drag hover dwell timing and progress, file-format detection, whether the switcher takes the foreground or the keyboard while a mouse button is held, and settings schema 12 (defaults, migration of a v11 file, an explicit off and dwell, clamping); the compact file-dialog search bar (bottom-left, bottom-right, inside the corner when the screen has no room, and the list opening upward while the bar stays put), whether a side-by-side pair is still covered in z-order, side-by-side window pairing (halves, quarters, thirds, a half plus two quarters, gaps, invisible-border overlap, overlapping and tiny windows, minimized, cloaked, other monitors, and a tolerance that grows with the work area), plus search, pinyin, monitor filter, usage order, and schema 10; file-dialog classification (common item, legacy GetOpenFileName, and message boxes), folder MRU, substring/AND/pinyin folder matching, filename save/restore with a fake dialog, panel docking, and two-digit version ordering (0.4.10 after 0.4.9); the built-in file index (substring and pinyin search, document filter, `f ` prefix, directory exclusions, compact directory table, snapshot round-trip, root dedupe, watcher overflow) and the choice between Everything and that index; Everything file-search query text, built-in agent-folder exclusions, HTTP URL and JSON parsing, IPC reply parsing, and the transport fallback order (IPC class, tray window, main window, then HTTP 80 and 8080) with fakes; the Win-key state machine (a lone tap versus Win+E, Win+R, Win+Shift+S, and a key already held); inclusion rules (visibility, tool windows, cloak, owner, empty title, exclusion list, ApplicationFrameHost), search ranking, pinyin and acronym matching, app ranking against launch frequency, shell-link (`.lnk`) parsing, session movement across windows and launch rows, the list order staying put while CPU and memory numbers change, when a window is removed, and when a search filters and is cleared, hook interpretation (including sticky release, Win+Tab staying open, search mode, Ctrl+Enter, Shift+Enter, the two-step Esc state machine, and the activation chord), the Win-key suppression state machine, which display a window rect belongs to (largest overlap, minimized restore offset, GDI display numbers) and the relative “this screen” badge, moving a window rectangle onto another work area (scale, clamp, DPI, snap, maximized, minimized), Everything query text, noise filtering, and de-duplication, settings JSON round-trip, migration of a 0.1.0 file (including dropping the removed preview and other-monitor keys) and of stable grouped into focus time, focus-time thresholds with hysteresis, decay, the short tier staying last, corrupt-file recovery, symlink resolution for the executable path, kill-process policy, hotkey formatting, localization fallback, layout math, the opaque window-frame colors (no full-window glass margin), and the 40-byte `INPUT` layout.
+Covered without a Windows desktop session: the Bluetooth list (address parsing and matching in device paths, device kind from the Class of Device, ranking by pin, connection, decayed use and last use, hide, the usage file round trip and bad entries, connect counting on transitions, toggling with a fake radio including fallback to the next method, pending and failed outcomes, and settings schema 13); file-drag hover dwell timing and progress, file-format detection, whether the switcher takes the foreground or the keyboard while a mouse button is held, and settings schema 12 (defaults, migration of a v11 file, an explicit off and dwell, clamping); the compact file-dialog search bar (bottom-left, bottom-right, inside the corner when the screen has no room, and the list opening upward while the bar stays put), whether a side-by-side pair is still covered in z-order, side-by-side window pairing (halves, quarters, thirds, a half plus two quarters, gaps, invisible-border overlap, overlapping and tiny windows, minimized, cloaked, other monitors, and a tolerance that grows with the work area), plus search, pinyin, monitor filter, usage order, and schema 10; file-dialog classification (common item, legacy GetOpenFileName, and message boxes), folder MRU, substring/AND/pinyin folder matching, filename save/restore with a fake dialog, panel docking, and two-digit version ordering (0.4.10 after 0.4.9); the built-in file index (substring and pinyin search, document filter, `f ` prefix, directory exclusions, compact directory table, snapshot round-trip, root dedupe, watcher overflow) and the choice between Everything and that index; Everything file-search query text, built-in agent-folder exclusions, HTTP URL and JSON parsing, IPC reply parsing, and the transport fallback order (IPC class, tray window, main window, then HTTP 80 and 8080) with fakes; the Win-key state machine (a lone tap versus Win+E, Win+R, Win+Shift+S, and a key already held); inclusion rules (visibility, tool windows, cloak, owner, empty title, exclusion list, ApplicationFrameHost), search ranking, pinyin and acronym matching, app ranking against launch frequency, shell-link (`.lnk`) parsing, session movement across windows and launch rows, the list order staying put while CPU and memory numbers change, when a window is removed, and when a search filters and is cleared, hook interpretation (including sticky release, Win+Tab staying open, search mode, Ctrl+Enter, Shift+Enter, the two-step Esc state machine, and the activation chord), the Win-key suppression state machine, which display a window rect belongs to (largest overlap, minimized restore offset, GDI display numbers) and the relative “this screen” badge, moving a window rectangle onto another work area (scale, clamp, DPI, snap, maximized, minimized), Everything query text, noise filtering, and de-duplication, settings JSON round-trip, migration of a 0.1.0 file (including dropping the removed preview and other-monitor keys) and of stable grouped into focus time, focus-time thresholds with hysteresis, decay, the short tier staying last, corrupt-file recovery, symlink resolution for the executable path, kill-process policy, hotkey formatting, localization fallback, layout math, the opaque window-frame colors (no full-window glass margin), and the 40-byte `INPUT` layout.
 
 Pinyin readings come from [mozillazg/pinyin-data](https://github.com/mozillazg/pinyin-data) (`pinyin.txt`, MIT). The compact table is `src/AltPane.Core/Search/pinyin.bin`. `ü` is stored as `v`, and a query may use `u` or `v` (`nu` and `nv` both match 女). Polyphonic characters keep their readings (乐 is `le` and `yue`).
 
@@ -292,6 +333,7 @@ Not covered here: the real hook, tray icon, per-monitor window placement, and ac
 19. Snap two windows to the left and right of the same monitor, or to the top and bottom. Open the switcher. An extra row shows both icons and a title such as Chrome ｜ VS Code, and each window is still listed on its own. That row has a number, says 当前屏幕 when you are on its monitor, and typing either name or its pinyin initials filters to it. Enter brings both forward without moving them, and focus stays on the one you used more recently. A minimized window, a window on another monitor, and two overlapping windows do not get a combined row. Three columns produce a combined row for each adjacent pair, not one row for all three. Turn off 并排窗口作为额外的一组切换 and the extra rows disappear. An older settings file turns the toggle on and is saved at schema 10.
 20. Open the switcher sorted by CPU or memory and leave it open. The header CPU and memory keep changing, and each row’s numbers and heat bar change, but the row order and the selection stay where they were. Changing the sort button reorders once and keeps the same window selected. Closing a window removes that row and selects its neighbor. Typing a search hides rows without shuffling the ones that remain; clearing the search brings the same order back. A window that opens while the switcher is visible does not appear in the middle of the list. With the default Focus time order, the first row is the previous window you switched to yourself, and Enter returns to it. Windows you have used long enough follow recent use. Rarely used windows, and a VPN such as 飞连 that took the foreground on its own, stay under 不常用 and are not the first row. Further windows of one application share its index plus 2, 3, and typing the index selects the first of that application. Alt+Shift+Tab selects the last row. The same order is on every monitor. Right-click a row, or press Ctrl+Shift+B, and that app moves under 不常用. Ctrl+Shift+P puts it back in the main list. Ctrl+Shift+U clears the override.
 21. Drag a file from Explorer, press Alt+Tab without releasing the mouse, and confirm the switcher opens and the drag cursor stays. Hover the file over a window row (and a side-by-side row, and a frequent app that already has a window) until the progress fill completes; that window is raised, the switcher hides, and dropping the file into it works. Releasing over AltPane itself does not take the file. Turn off 拖动悬停激活窗口 and hovering no longer activates. An elevated Notepad (or similar) still cannot receive a drop from a normal Explorer.
+22. Right-click the tray icon and open 蓝牙设备. Paired headphones (for example WH-1000XM5), earbuds, a keyboard and a mouse are listed with icons, connected ones checked and first. Click a disconnected headset: it connects within a few seconds and a notification says so; click it again to disconnect. Battery shows for devices that report it. Pin and hide under 管理 change the order and the list. altpane.log has one `Bluetooth:` line per attempt. Turn off 蓝牙设备快捷连接 and the submenu disappears.
 
 ## 中文说明
 
@@ -310,6 +352,8 @@ AltPane 是一个 Windows 桌面窗口切换器。运行期间它会用低级键
 0.4.6 在 Everything 连不上时改用内置文件索引（默认开启，不需要管理员）。后台低优先级扫描用户目录，跳过隐藏和系统目录、AppData，以及上面的代理目录；桌面、文档、下载、图片、视频、音乐、OneDrive 和开始菜单会另外纳入。名字和父目录表放在内存里，快照在 `%LOCALAPPDATA%\AltPane\file-index.bin`。文件变化由 `FileSystemWatcher` 防抖更新，缓冲区溢出就整目录重扫。搜索不区分大小写，多个词是 AND，中文名可以用拼音首字母。`f ` 和文档类型过滤不变。结果分组标成「内置索引」或「Everything」。设置里可以关掉内置索引、追加文件夹，排除列表沿用原来的那一份。扫描耗时、条数和内存记在 INFO。
 
 另有一项默认关闭的设置「单按 Win 键打开 AltPane」。只按下再松开 Win、中间没有别的键，会打开应用列表（开始菜单快捷方式和商店应用，带图标），而不是开始菜单。Win 的松开被吃掉，并注入一个未分配键（VK_E8），所以开始菜单不会弹出。Win+E、Win+R、Win+D、Win+Shift+S 以及其他组合键不变。输入名称或拼音首字母过滤，Enter 启动，Ctrl+Shift+Enter 以管理员运行，Esc 退出。Alt+Tab 的行为不变。详见 [RELEASE_NOTES_v0.4.6.md](RELEASE_NOTES_v0.4.6.md)。
+
+0.4.22 新增「蓝牙设备」快捷连接。右键托盘图标，打开「蓝牙设备」：列出已配对的经典蓝牙设备（耳机、音箱、键盘、鼠标等），置顶的、已连接的和最常连接的排在前面，显示设备类型图标、「已连接」和电量（系统提供时）。点一下设备就连接或断开，结果在托盘通知里显示。「管理」里可以置顶或隐藏设备，「打开 Windows 蓝牙设置」可以跳到系统设置。音频设备用蓝牙音频驱动的一次性重连/断开请求（与系统声音面板的「连接」相同），不行再改用服务启用或断开链路；键盘鼠标连接时通常需要按一下键或动一下鼠标唤醒。不需要管理员权限，不会取消配对，每次尝试都会写进 altpane.log。仅支持低功耗蓝牙（BLE）的设备不会列出。设置新增「蓝牙设备快捷连接」（默认开启），设置架构 13 增加 `bluetoothQuickConnect`。详见 [RELEASE_NOTES_v0.4.22.md](RELEASE_NOTES_v0.4.22.md)。
 
 0.4.21 支持在拖着文件时，通过切换器把文件放到目标窗口里。从资源管理器或桌面拖文件时，按 Alt+Tab（以及设置的热键、Win+Tab）仍会打开切换器，打开时不抢前台、也不把键盘交给搜索框，以免中断拖动。把文件停在某个窗口、并排组合，或已有窗口的常用应用上约 700 毫秒（设置里可改），就会切到那个窗口并收起切换器，然后可以继续把文件放进去。悬停时该行会有进度填充。AltPane 本身不接收放下的文件，也不会移动目标窗口。激活走现有的安全路径（不改大小和位置，只有最小化才还原）。设置新增「拖动悬停激活窗口」（默认开启）和「悬停时间」。设置架构 12 增加 `dragHoverActivate` 和 `dragHoverDwellMilliseconds`。普通权限的资源管理器仍然不能把文件放到以管理员身份运行的窗口里，这是 Windows 的 UIPI 限制。详见 [RELEASE_NOTES_v0.4.21.md](RELEASE_NOTES_v0.4.21.md)。
 

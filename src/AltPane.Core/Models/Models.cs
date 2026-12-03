@@ -218,8 +218,10 @@ public sealed class AppSettings
     /// 12 adds hover-to-activate during a file drag. <see cref="DragHoverActivate"/>
     /// defaults on, and <see cref="DragHoverDwellMilliseconds"/> defaults to 700,
     /// when those keys are missing. An explicit off or dwell is kept (the dwell is clamped).
+    /// 13 adds the 「蓝牙设备」 quick connect list. <see cref="BluetoothQuickConnect"/> defaults on
+    /// when the key is missing. An explicit off is kept. Usage, pins and hides live in bluetooth.json.
     /// </summary>
-    public const int CurrentSchema = 12;
+    public const int CurrentSchema = 13;
 
     public int Version { get; set; } = CurrentSchema;
     public HotkeyChord? Hotkey { get; set; } = HotkeyChord.AltTab();
@@ -317,6 +319,11 @@ public sealed class AppSettings
     public bool DragHoverActivate { get; set; } = true;
     /// <summary>Milliseconds a file drag must stay on one row. Clamped to 300–2000, default 700.</summary>
     public int DragHoverDwellMilliseconds { get; set; } = 700;
+    /// <summary>
+    /// When true (the default), the tray menu has 「蓝牙设备」: paired devices, most used first,
+    /// and a click connects or disconnects one.
+    /// </summary>
+    public bool BluetoothQuickConnect { get; set; } = true;
 
     public static AppSettings CreateDefault() => new()
     {
@@ -363,6 +370,7 @@ public sealed class AppSettings
         FileDialogPanelEdge = FileDialogPanelEdge.Bottom,
         CombineTiledWindows = true,
         DragHoverActivate = true,
-        DragHoverDwellMilliseconds = 700
+        DragHoverDwellMilliseconds = 700,
+        BluetoothQuickConnect = true
     };
 }

@@ -21,6 +21,7 @@ internal sealed class AppHost : IDisposable
     AboutWindow? _aboutWindow;
     RequestWindow? _requestWindow;
     readonly UpdateService _updates;
+    readonly BluetoothService _bluetooth;
     bool _recording;
     bool _disposed;
     bool _migrated;
@@ -55,6 +56,8 @@ internal sealed class AppHost : IDisposable
         _presenter.Notify += message => _tray?.Balloon(message);
         _presenter.PersistRequested += TrySave;
         _updates = new UpdateService(CurrentVersion, () => { Exit(); return true; }, message => _tray?.Balloon(message));
+        _bluetooth = new BluetoothService(() => Settings, message =>
+            System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => _tray?.Balloon(message)));
         _tray = new TrayController(this);
         Localizer.Current.LanguageChanged += (_, _) => _tray.Rebuild();
         SystemEvents.UserPreferenceChanged += OnPreference;
@@ -62,6 +65,8 @@ internal sealed class AppHost : IDisposable
     }
 
     public AppSettings Settings { get; private set; }
+
+    public BluetoothService Bluetooth => _bluetooth;
 
     static string CurrentVersion => AltPane.Core.Versioning.ProductVersion.Display(typeof(AppHost).Assembly.GetName().Version);
 
@@ -74,6 +79,7 @@ internal sealed class AppHost : IDisposable
         _dialogs.Start();
         _tray.Show();
         _updates.Start();
+        _bluetooth.ApplySettings();
         if (!Settings.OverridePaused && !_hotkeys.Install())
             _tray.Balloon(Localizer.Current["settings.hookFailed"]);
         if (_migrated)
@@ -238,6 +244,7 @@ internal sealed class AppHost : IDisposable
         try { _aboutWindow?.Close(); } catch { }
         try { _requestWindow?.Close(); } catch { }
         try { _updates.Dispose(); } catch { }
+        try { _bluetooth.Dispose(); } catch { }
         try { _tray.Dispose(); } catch { }
         AppLog.Info("AltPane stopped.");
     }
@@ -267,6 +274,7 @@ internal sealed class AppHost : IDisposable
         _apps.ApplySettings();
         _files.ApplySettings();
         _dialogs.ApplySettings();
+        _bluetooth.ApplySettings();
         _tray.Rebuild();
     }
 

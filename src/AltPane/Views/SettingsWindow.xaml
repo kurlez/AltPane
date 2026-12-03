@@ -78,6 +78,8 @@
           <TextBlock x:Name="DragHoverNote" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" TextWrapping="Wrap" Margin="22,0,0,8"/>
           <TextBlock x:Name="DragHoverDwellLabel" FontWeight="SemiBold" Margin="22,0,0,4"/>
           <ComboBox x:Name="DragHoverDwellBox" Margin="22,0,0,10" Width="200" HorizontalAlignment="Left"/>
+          <CheckBox x:Name="BluetoothBox" Margin="0,0,0,2"/>
+          <TextBlock x:Name="BluetoothNote" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" TextWrapping="Wrap" Margin="22,0,0,10"/>
           <CheckBox x:Name="LoadBox" Margin="0,0,0,6"/>
           <TextBlock x:Name="SortLabel" FontWeight="SemiBold" Margin="0,4,0,6"/>
           <ComboBox x:Name="SortBox" Margin="0,0,0,8"/>

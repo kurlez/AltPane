@@ -84,6 +84,7 @@ public partial class SettingsWindow : Window
         MoveBox.IsChecked = _draft.MoveToSwitcherMonitor;
         TilePairsBox.IsChecked = _draft.CombineTiledWindows;
         DragHoverBox.IsChecked = _draft.DragHoverActivate;
+        BluetoothBox.IsChecked = _draft.BluetoothQuickConnect;
         VerboseBox.IsChecked = _draft.VerboseLog;
         EverythingBox.IsChecked = _draft.UseEverything;
         EverythingExtBox.Text = _draft.EverythingExtensions;
@@ -142,6 +143,8 @@ public partial class SettingsWindow : Window
         DragHoverBox.Content = loc["settings.dragHover"];
         DragHoverNote.Text = loc["settings.dragHoverNote"];
         DragHoverDwellLabel.Text = loc["settings.dragHoverDwell"];
+        BluetoothBox.Content = loc["settings.bluetooth"];
+        BluetoothNote.Text = loc["settings.bluetoothNote"];
         VerboseBox.Content = loc["settings.verbose"];
         VerboseNote.Text = loc["settings.verboseNote"];
         EverythingBox.Content = loc["settings.everything"];
@@ -481,6 +484,7 @@ public partial class SettingsWindow : Window
         _draft.MoveToSwitcherMonitor = MoveBox.IsChecked == true;
         _draft.CombineTiledWindows = TilePairsBox.IsChecked == true;
         _draft.DragHoverActivate = DragHoverBox.IsChecked == true;
+        _draft.BluetoothQuickConnect = BluetoothBox.IsChecked == true;
         _draft.DragHoverDwellMilliseconds = DragHoverDwell.Clamp(Read(DragHoverDwellBox, _draft.DragHoverDwellMilliseconds));
         _draft.VerboseLog = VerboseBox.IsChecked == true;
         _draft.UseEverything = EverythingBox.IsChecked == true;
@@ -666,6 +670,7 @@ public partial class SettingsWindow : Window
         CombineTiledWindows = source.CombineTiledWindows,
         DragHoverActivate = source.DragHoverActivate,
         DragHoverDwellMilliseconds = source.DragHoverDwellMilliseconds,
+        BluetoothQuickConnect = source.BluetoothQuickConnect,
         UseEverything = source.UseEverything,
         EverythingExtensions = source.EverythingExtensions,
         DocumentExtensions = source.DocumentExtensions,
