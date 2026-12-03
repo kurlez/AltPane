@@ -112,9 +112,53 @@ internal static class MonitorUtil
         return found;
     }
 
+    static readonly object NameGate = new();
+    static readonly Dictionary<string, string> FriendlyNames = new(StringComparer.OrdinalIgnoreCase);
+    static long _namesStamp;
+    const long FriendlyNameTtlMs = 10 * 60 * 1000;
+
+    /// <summary>
+    /// Forget cached monitor names. The deck calls this on a display change, and the
+    /// cache also expires on its own, so a swapped monitor shows its new name.
+    /// </summary>
+    public static void ForgetNames()
+    {
+        lock (NameGate)
+        {
+            FriendlyNames.Clear();
+            _namesStamp = 0;
+        }
+    }
+
+    /// <summary>
+    /// EnumDisplayDevices asks the display driver and costs far more than the rest of
+    /// <see cref="Live"/>. The window cache calls Live on every batch of window events,
+    /// so the name is cached per device.
+    /// </summary>
     static string ReadFriendlyName(string deviceName)
     {
         if (string.IsNullOrWhiteSpace(deviceName)) return "";
+        var now = Environment.TickCount64;
+        lock (NameGate)
+        {
+            if (_namesStamp == 0 || now - _namesStamp > FriendlyNameTtlMs)
+            {
+                FriendlyNames.Clear();
+                _namesStamp = now;
+            }
+            if (FriendlyNames.TryGetValue(deviceName, out var cached)) return cached;
+        }
+        var name = QueryFriendlyName(deviceName);
+        lock (NameGate)
+        {
+            if (FriendlyNames.Count > 32) FriendlyNames.Clear();
+            FriendlyNames[deviceName] = name;
+        }
+        return name;
+    }
+
+    static string QueryFriendlyName(string deviceName)
+    {
         var full = deviceName.StartsWith(@"\\.\", StringComparison.OrdinalIgnoreCase)
             ? deviceName
             : @"\\.\" + deviceName;

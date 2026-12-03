@@ -9,7 +9,7 @@ namespace AltPane.Core.Versioning;
 /// </summary>
 public static class ProductVersion
 {
-    public const string Fallback = "0.4.22";
+    public const string Fallback = "0.4.23";
 
     public static string Display(Version? version, string fallback = Fallback)
     {

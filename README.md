@@ -10,6 +10,13 @@ Publishing steps, including winget and a future SignPath signature, are in [RELE
 
 ## Features
 
+**0.4.23** lowers idle CPU, disk writes and wakeups without changing features: the
+window-list thread sleeps until its next deadline instead of polling every 200 ms,
+`usage.json` is no longer rewritten every 15 seconds, window enumeration does cheap checks
+before the costly ones, and the built-in file index no longer rescans the disk when an
+unrelated setting is saved. See [Resource use (0.4.23)](#resource-use-0423) and the
+[release notes](RELEASE_NOTES_v0.4.23.md).
+
 **0.4.22** adds a Bluetooth quick-connect list. Right-click the tray icon and open
 **蓝牙设备 / Bluetooth devices**: paired devices, connected and most-used first, with a
 kind icon and battery when Windows reports it. Click a device to connect or disconnect it.
@@ -49,6 +56,24 @@ See [Requests and updates](#requests-and-updates-0419) and the [release notes](R
 - Settings are stored as JSON in `%APPDATA%\AltPane\settings.json`. A corrupt file is copied to `settings.json.bak` and defaults are loaded.
 - Pausing, exiting, or an unhandled exception removes the hook. If the process is killed, Windows drops the hook as well, so the native switcher works again.
 - Switcher windows are created at startup, one per monitor, and kept hidden. A background hook keeps the window list up to date, so opening paints that list instead of constructing a new window or walking every process. Icons are cached per executable. Each open writes one INFO line to `%APPDATA%\AltPane\altpane.log`: hotkey→visible milliseconds, enumeration milliseconds, and the row count. The working set is logged at startup and every 30 minutes.
+
+## Resource use (0.4.23)
+
+What runs while the switcher is hidden:
+
+- `AltPane.Windows` (one thread): three WinEvent hooks (foreground, create/destroy/show/hide,
+  name change; AltPane's own windows skipped). It sleeps until a WinEvent, a wake from another
+  thread, or its next deadline: a one-second foreground dwell, the 15-second safety scan, or a
+  usage save (at most every 5 seconds, and only when something changed).
+- `AltPane.FileIndex` (one low-priority thread, only while the built-in index is on): waits on
+  file-system watchers. Incremental changes update memory at once and the snapshot file after
+  2 quiet minutes. It rechecks once a minute whether Everything is running only while it is.
+- The UI thread: the low-level keyboard hook and the file-dialog WinEvent hooks.
+- Thread-pool timers: app rescan every 30 minutes (skipped republish when unchanged), Bluetooth
+  check every 3 minutes (when on), update check every 6 hours, working-set log every 30 minutes,
+  and a memory trim 12 seconds after the switcher hides.
+- Nothing animates or samples CPU while the switcher is hidden; the CPU/memory sampler runs only
+  while it is open.
 
 ## Bluetooth devices (0.4.22)
 
@@ -352,6 +377,8 @@ AltPane 是一个 Windows 桌面窗口切换器。运行期间它会用低级键
 0.4.6 在 Everything 连不上时改用内置文件索引（默认开启，不需要管理员）。后台低优先级扫描用户目录，跳过隐藏和系统目录、AppData，以及上面的代理目录；桌面、文档、下载、图片、视频、音乐、OneDrive 和开始菜单会另外纳入。名字和父目录表放在内存里，快照在 `%LOCALAPPDATA%\AltPane\file-index.bin`。文件变化由 `FileSystemWatcher` 防抖更新，缓冲区溢出就整目录重扫。搜索不区分大小写，多个词是 AND，中文名可以用拼音首字母。`f ` 和文档类型过滤不变。结果分组标成「内置索引」或「Everything」。设置里可以关掉内置索引、追加文件夹，排除列表沿用原来的那一份。扫描耗时、条数和内存记在 INFO。
 
 另有一项默认关闭的设置「单按 Win 键打开 AltPane」。只按下再松开 Win、中间没有别的键，会打开应用列表（开始菜单快捷方式和商店应用，带图标），而不是开始菜单。Win 的松开被吃掉，并注入一个未分配键（VK_E8），所以开始菜单不会弹出。Win+E、Win+R、Win+D、Win+Shift+S 以及其他组合键不变。输入名称或拼音首字母过滤，Enter 启动，Ctrl+Shift+Enter 以管理员运行，Esc 退出。Alt+Tab 的行为不变。详见 [RELEASE_NOTES_v0.4.6.md](RELEASE_NOTES_v0.4.6.md)。
+
+0.4.23 只做资源占用优化，功能不变：窗口列表后台线程不再每 200 毫秒轮询，而是睡到下一个截止时间或被窗口事件叫醒；`usage.json` 不再每 15 秒重写；枚举窗口先做便宜的检查，再读标题和问 Explorer 虚拟桌面；显示器名称缓存；内置文件索引只在索引相关设置改变时才重扫，增量变化 2 分钟后才写快照，关闭时不启动后台线程；应用索引定时重扫结果不变时不再重写文件；切换器隐藏 12 秒后才回收内存。详见 [RELEASE_NOTES_v0.4.23.md](RELEASE_NOTES_v0.4.23.md)。
 
 0.4.22 新增「蓝牙设备」快捷连接。右键托盘图标，打开「蓝牙设备」：列出已配对的经典蓝牙设备（耳机、音箱、键盘、鼠标等），置顶的、已连接的和最常连接的排在前面，显示设备类型图标、「已连接」和电量（系统提供时）。点一下设备就连接或断开，结果在托盘通知里显示。「管理」里可以置顶或隐藏设备，「打开 Windows 蓝牙设置」可以跳到系统设置。音频设备用蓝牙音频驱动的一次性重连/断开请求（与系统声音面板的「连接」相同），不行再改用服务启用或断开链路；键盘鼠标连接时通常需要按一下键或动一下鼠标唤醒。不需要管理员权限，不会取消配对，每次尝试都会写进 altpane.log。仅支持低功耗蓝牙（BLE）的设备不会列出。设置新增「蓝牙设备快捷连接」（默认开启），设置架构 13 增加 `bluetoothQuickConnect`。详见 [RELEASE_NOTES_v0.4.22.md](RELEASE_NOTES_v0.4.22.md)。
 

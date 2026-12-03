@@ -383,6 +383,11 @@ internal static class NativeMethods
     [DllImport("user32.dll")]
     public static extern uint MsgWaitForMultipleObjects(uint nCount, nint pHandles, bool bWaitAll, uint dwMilliseconds, uint dwWakeMask);
 
+    public const uint MwmoInputAvailable = 0x0004;
+
+    [DllImport("user32.dll")]
+    public static extern uint MsgWaitForMultipleObjectsEx(uint nCount, nint[] pHandles, uint dwMilliseconds, uint dwWakeMask, uint dwFlags);
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool GetIconInfo(nint hIcon, out IconInfo piconinfo);
 

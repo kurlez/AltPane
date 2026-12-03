@@ -17,10 +17,15 @@ internal sealed class FileIndexService : IDisposable
     readonly Func<bool>? _everythingReachable;
     readonly AutoResetEvent _wake = new(false);
     readonly object _watchGate = new();
+    readonly object _saveGate = new();
     readonly List<FileSystemWatcher> _watchers = new();
     readonly List<string> _pending = new();
     Timer? _debounce;
+    Timer? _snapshotSave;
     Thread? _thread;
+    bool _startRequested;
+    string? _appliedStamp;
+    int _snapshotDirty;
     int _generation;
     int _disposed;
     int _scannedGeneration = -1;
@@ -51,9 +56,35 @@ internal sealed class FileIndexService : IDisposable
 
     public FileIndex Current => _current;
 
+    /// <summary>
+    /// The worker thread starts only while the built-in index is on. Turning it on later
+    /// in Settings starts it then.
+    /// </summary>
     public void Start()
     {
-        if (_thread is not null) return;
+        lock (_watchGate)
+        {
+            _startRequested = true;
+            _appliedStamp ??= Stamp(_settings());
+        }
+        if (_settings().UseBuiltinFileIndex) StartThread();
+    }
+
+    static string Stamp(AppSettings settings) =>
+        FileIndexWatch.SettingsStamp(settings.UseBuiltinFileIndex, settings.BuiltinIndexFolders, settings.EverythingExcludedPaths);
+
+    void StartThread()
+    {
+        if (Volatile.Read(ref _disposed) != 0) return;
+        lock (_watchGate)
+        {
+            if (_thread is not null) return;
+            StartThreadLocked();
+        }
+    }
+
+    void StartThreadLocked()
+    {
         _debounce = new Timer(_ => _wake.Set(), null, Timeout.Infinite, Timeout.Infinite);
         _thread = new Thread(Loop)
         {
@@ -64,15 +95,28 @@ internal sealed class FileIndexService : IDisposable
         _thread.Start();
     }
 
+    /// <summary>
+    /// Only a change to the index switch, its folders or the exclusions walks the disk again.
+    /// Any other saved setting used to start a full rescan.
+    /// </summary>
     public void ApplySettings()
     {
+        var settings = _settings();
+        var stamp = Stamp(settings);
+        bool start;
         lock (_watchGate)
         {
-            Interlocked.Increment(ref _generation);
-            _needFull = true;
-            _fullNotBefore = DateTimeOffset.MinValue;
+            if (!string.Equals(stamp, _appliedStamp, StringComparison.Ordinal))
+            {
+                _appliedStamp = stamp;
+                Interlocked.Increment(ref _generation);
+                _needFull = true;
+                _fullNotBefore = DateTimeOffset.MinValue;
+            }
+            start = _startRequested && _thread is null && settings.UseBuiltinFileIndex;
         }
-        _wake.Set();
+        if (start) StartThread();
+        try { _wake.Set(); } catch (ObjectDisposedException) { }
     }
 
     public void Dispose()
@@ -82,6 +126,8 @@ internal sealed class FileIndexService : IDisposable
         _wake.Set();
         try { _thread?.Join(TimeSpan.FromSeconds(2)); } catch { }
         _debounce?.Dispose();
+        _snapshotSave?.Dispose();
+        SaveSnapshotIfDirty();
         StopWatchers();
         _wake.Dispose();
     }
@@ -123,6 +169,15 @@ internal sealed class FileIndexService : IDisposable
         if (!settings.UseBuiltinFileIndex)
         {
             StopWatchers();
+            // Off means unused: drop the in-memory index. Turning it on again rescans.
+            if (_current.Count > 0)
+            {
+                SaveSnapshotIfDirty();
+                _current = FileIndex.Empty;
+                _scannedGeneration = -1;
+                ProcessFootprint.TrimOnce();
+                AppLog.Info("file index off, memory released");
+            }
             return;
         }
 
@@ -170,13 +225,17 @@ internal sealed class FileIndexService : IDisposable
         if (generation != Volatile.Read(ref _generation) || Volatile.Read(ref _disposed) != 0)
             return;
         _current = result.Index;
-        try
+        lock (_saveGate)
         {
-            FileIndexStore.Save(_snapshotPath, result.Index);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex);
+            Interlocked.Exchange(ref _snapshotDirty, 0);
+            try
+            {
+                FileIndexStore.Save(_snapshotPath, result.Index);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error(ex);
+            }
         }
         lock (_watchGate)
         {
@@ -211,13 +270,40 @@ internal sealed class FileIndexService : IDisposable
         }
         if (ReferenceEquals(index, _current)) return;
         _current = index;
+        ScheduleSnapshotSave();
+    }
+
+    /// <summary>
+    /// The snapshot only speeds up the next start, which rescans anyway, so incremental
+    /// edits are written once things go quiet instead of rewriting the whole file per change.
+    /// </summary>
+    void ScheduleSnapshotSave()
+    {
+        Interlocked.Exchange(ref _snapshotDirty, 1);
+        if (Volatile.Read(ref _disposed) != 0) return;
         try
         {
-            FileIndexStore.Save(_snapshotPath, index);
+            _snapshotSave ??= new Timer(_ => SaveSnapshotIfDirty(), null, Timeout.Infinite, Timeout.Infinite);
+            _snapshotSave.Change(FileIndexWatch.SnapshotSaveDelay, Timeout.InfiniteTimeSpan);
         }
-        catch (Exception ex)
+        catch (ObjectDisposedException)
         {
-            AppLog.Error(ex);
+        }
+    }
+
+    void SaveSnapshotIfDirty()
+    {
+        lock (_saveGate)
+        {
+            if (Interlocked.Exchange(ref _snapshotDirty, 0) == 0) return;
+            try
+            {
+                FileIndexStore.Save(_snapshotPath, _current);
+            }
+            catch (Exception ex)
+            {
+                AppLog.Error(ex);
+            }
         }
     }
 

@@ -337,6 +337,7 @@ internal sealed class SwitcherDeck
 
     void OnDisplaysChanged(object? sender, EventArgs e)
     {
+        MonitorUtil.ForgetNames();
         var window = _dispatcherWindow;
         if (window is null) return;
         window.Dispatcher.BeginInvoke(() => DisplaysChanged?.Invoke());

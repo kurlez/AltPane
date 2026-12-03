@@ -4,7 +4,13 @@ internal static class ProcessFootprint
 {
     static Timer? _trim;
 
-    /// <summary>Return idle pages a few seconds after the switcher hides, off the UI thread.</summary>
+    /// <summary>
+    /// After a burst of switching each hide pushes this back, so a forced compacting GC and
+    /// a working-set trim run once the burst is over instead of after every Alt+Tab.
+    /// </summary>
+    public static readonly TimeSpan IdleTrimDelay = TimeSpan.FromSeconds(12);
+
+    /// <summary>Return idle pages once the switcher has stayed hidden for a while, off the UI thread.</summary>
     public static void ScheduleTrim()
     {
         _trim ??= new Timer(_ =>
@@ -19,7 +25,7 @@ internal static class ProcessFootprint
                 AppLog.Error(ex);
             }
         }, null, Timeout.Infinite, Timeout.Infinite);
-        try { _trim.Change(TimeSpan.FromSeconds(3), Timeout.InfiniteTimeSpan); } catch { }
+        try { _trim.Change(IdleTrimDelay, Timeout.InfiniteTimeSpan); } catch { }
     }
 
     public static void Trim()

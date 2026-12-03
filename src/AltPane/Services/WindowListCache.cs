@@ -22,6 +22,7 @@ internal sealed class WindowListCache : IDisposable
     const uint EventObjectCreate = 0x8000;
     const uint EventObjectHide = 0x8003;
     const uint EventObjectNameChange = 0x800C;
+    const uint SkipOwnProcess = 0x0002;
 
     readonly ActivationMru _history;
     readonly Func<AppSettings> _settings;
@@ -31,6 +32,8 @@ internal sealed class WindowListCache : IDisposable
     readonly Queue<nint> _pending = new();
     readonly uint _self = (uint)Environment.ProcessId;
     readonly nint[] _hooks = new nint[3];
+    readonly AutoResetEvent _signal = new(false);
+    nint[]? _waitHandles;
     List<WindowEntry> _windows = new();
     WinEventProc? _callback;
     Thread? _thread;
@@ -98,6 +101,14 @@ internal sealed class WindowListCache : IDisposable
     public void Invalidate()
     {
         lock (_gate) _stale = true;
+        Wake();
+    }
+
+    /// <summary>Wake the cache thread early. It otherwise sleeps until its next deadline.</summary>
+    void Wake()
+    {
+        if (_disposed) return;
+        try { _signal.Set(); } catch (ObjectDisposedException) { }
     }
 
     /// <summary>The next foreground of this window counts as user-caused, because AltPane activated it.</summary>
@@ -143,6 +154,7 @@ internal sealed class WindowListCache : IDisposable
     {
         Volatile.Write(ref _catalog, apps);
         _sidebarDirty = true;
+        Wake();
     }
 
     public void RestampNames()
@@ -157,8 +169,9 @@ internal sealed class WindowListCache : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
-        _disposed = true;
         _stop = true;
+        try { _signal.Set(); } catch (ObjectDisposedException) { }
+        _disposed = true;
         var id = _threadId;
         if (id != 0)
             NativeMethods.PostThreadMessage(id, NativeMethods.WmQuit, 0, 0);
@@ -196,7 +209,7 @@ internal sealed class WindowListCache : IDisposable
                 try { MaintainSidebar(); }
                 catch (Exception ex) { AppLog.Error(ex); }
                 MaybeSaveUsage();
-                NativeMethods.MsgWaitForMultipleObjects(0, 0, false, 200, NativeMethods.QsAllInput);
+                Sleep();
             }
         }
         catch (Exception ex)
@@ -210,12 +223,41 @@ internal sealed class WindowListCache : IDisposable
         }
     }
 
+    /// <summary>
+    /// Sleep until a message (WinEvents arrive as messages), a wake from another thread,
+    /// or the earliest deadline. This replaces a fixed 200 ms poll, so an idle desktop
+    /// wakes this thread a few times a minute instead of five times a second.
+    /// </summary>
+    void Sleep()
+    {
+        bool scanNeeded;
+        long lastScan;
+        lock (_gate)
+        {
+            scanNeeded = !_ready || _stale;
+            lastScan = _lastScan;
+        }
+        var wait = CacheLoopTiming.NextWaitMs(
+            Environment.TickCount64,
+            _dwell.CommitDueMs,
+            scanNeeded,
+            lastScan,
+            FullScanIntervalMs,
+            _retryAfter,
+            _usageDirty,
+            _nextUsageSave);
+        _waitHandles ??= new[] { _signal.SafeWaitHandle.DangerousGetHandle() };
+        NativeMethods.MsgWaitForMultipleObjectsEx(1, _waitHandles, (uint)wait, NativeMethods.QsAllInput, NativeMethods.MwmoInputAvailable);
+    }
+
     void Install()
     {
         _callback = OnEvent;
-        _hooks[0] = NativeMethods.SetWinEventHook(EventForeground, EventForeground, 0, _callback, 0, 0, 0);
-        _hooks[1] = NativeMethods.SetWinEventHook(EventObjectCreate, EventObjectHide, 0, _callback, 0, 0, 0);
-        _hooks[2] = NativeMethods.SetWinEventHook(EventObjectNameChange, EventObjectNameChange, 0, _callback, 0, 0, 0);
+        // Out of context, and skip AltPane's own windows: the callback drops them anyway,
+        // so the system need not deliver them at all.
+        _hooks[0] = NativeMethods.SetWinEventHook(EventForeground, EventForeground, 0, _callback, 0, 0, SkipOwnProcess);
+        _hooks[1] = NativeMethods.SetWinEventHook(EventObjectCreate, EventObjectHide, 0, _callback, 0, 0, SkipOwnProcess);
+        _hooks[2] = NativeMethods.SetWinEventHook(EventObjectNameChange, EventObjectNameChange, 0, _callback, 0, 0, SkipOwnProcess);
         if (_hooks[0] == 0)
             AppLog.Info("Foreground hook was not installed. Focus-time order falls back to Z-order until activations are recorded.");
         if (_hooks[1] == 0 || _hooks[2] == 0)
@@ -255,6 +297,9 @@ internal sealed class WindowListCache : IDisposable
             }
             _pending.Enqueue(hwnd);
         }
+        // WinEvents arrive as messages, which already end the wait. The signal also covers
+        // a callback dispatched inside the wait itself, so an edit never sits until the deadline.
+        _signal.Set();
     }
 
     bool Pump()
@@ -549,10 +594,13 @@ internal sealed class WindowListCache : IDisposable
 
     void RememberSeen(List<WindowEntry> windows)
     {
+        // A known app's decayed total is unchanged by a "seen" touch, so only a new app
+        // needs saving. Before this, every 15 s safety scan rewrote usage.json.
         var utc = DateTime.UtcNow;
+        var added = false;
         foreach (var entry in windows)
-            _usage.NoteSeen(AppIdentity.Key(entry), utc);
-        if (windows.Count > 0) _usageDirty = true;
+            added |= _usage.NoteSeen(AppIdentity.Key(entry), utc);
+        if (added) _usageDirty = true;
     }
 
     string KeyFor(long hwnd)

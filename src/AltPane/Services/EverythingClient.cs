@@ -45,6 +45,16 @@ internal sealed class EverythingClient
         return new EverythingStatus(running, exe is not null, exe);
     }
 
+    /// <summary>
+    /// Only whether Everything is running. The file index asks this once a minute and does
+    /// not need the registry and disk probes that <see cref="Probe"/> uses to find the exe.
+    /// </summary>
+    public bool IsRunning() =>
+        FindClass(EverythingQuery.IpcClassName) != 0
+        || FindClass(EverythingQuery.TaskbarClassName) != 0
+        || FindClass(EverythingQuery.MainClassName) != 0
+        || IsEverythingProcessRunning();
+
     /// <summary>IPC ping, then HTTP. Must run off the UI thread.</summary>
     public EverythingStatus Describe(int httpPort, bool httpFallback)
     {

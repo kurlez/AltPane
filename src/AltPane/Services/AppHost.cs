@@ -47,7 +47,7 @@ internal sealed class AppHost : IDisposable
             () => Settings,
             new AltPane.Core.Search.PhysicalFileTree(),
             AltPane.Core.Search.FileIndexStore.DefaultPath(),
-            () => new EverythingClient().Probe().Running);
+            () => new EverythingClient().IsRunning());
         _presenter.UseFileIndex(_files);
         _hotkeys = new HotkeyService(_presenter, () => Settings, () => _recording, System.Windows.Application.Current.Dispatcher);
         _dialogs = new FileDialogJumpService(() => Settings, _files, System.Windows.Application.Current.Dispatcher);

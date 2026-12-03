@@ -32,6 +32,7 @@ internal sealed class AppIndexService : IDisposable
     int _everythingNotice;
     volatile bool _usingBuiltInIndex;
     bool _started;
+    volatile bool _published;
     bool _disposed;
 
     public AppIndexService(Func<AppSettings> settings)
@@ -199,6 +200,11 @@ internal sealed class AppIndexService : IDisposable
             }, _files);
             AppLog.Info(
                 $"App index scan: startMenu={result.StartMenuCount} desktop={result.DesktopCount} path={result.PathCount} store={result.StoreCount} merged={result.Apps.Count} skippedFolders={result.SkippedFolders}.");
+            IReadOnlyList<AppEntry> current;
+            lock (_gate) current = _all;
+            if (_published && AppCatalog.SameEntries(current, result.Apps))
+                return;
+            _published = true;
             Publish(result.Apps, usage: null, save: true);
         }
         catch (Exception ex)

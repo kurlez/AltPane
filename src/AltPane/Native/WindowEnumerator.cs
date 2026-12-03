@@ -53,8 +53,8 @@ internal static class WindowEnumerator
         {
             try
             {
-                if (!TryAccept(hwnd, context, out var candidate)) return true;
-                found.Add(ToEntry(candidate, found.Count, monitors));
+                if (!TryAccept(hwnd, context, out var candidate, out var path)) return true;
+                found.Add(ToEntry(candidate, found.Count, monitors, path));
             }
             catch (Exception ex)
             {
@@ -72,8 +72,8 @@ internal static class WindowEnumerator
     {
         entry = null!;
         if (hwnd == 0 || !NativeMethods.IsWindow(hwnd)) return false;
-        if (!TryAccept(hwnd, Context(settings), out var candidate)) return false;
-        entry = ToEntry(candidate, originalIndex, monitors);
+        if (!TryAccept(hwnd, Context(settings), out var candidate, out var path)) return false;
+        entry = ToEntry(candidate, originalIndex, monitors, path);
         return true;
     }
 
@@ -84,34 +84,48 @@ internal static class WindowEnumerator
         ExcludedProcessNames = settings.ExcludedProcesses
     };
 
-    static bool TryAccept(nint hwnd, FilterContext context, out WindowCandidate candidate)
+    /// <summary>
+    /// Cheap checks first: style, owner and class come from the window itself. The title,
+    /// the DWM cloak bit and the virtual-desktop query (a call into Explorer) are read only
+    /// for windows that can still appear, and the desktop query only when it can matter.
+    /// </summary>
+    static bool TryAccept(nint hwnd, FilterContext context, out WindowCandidate candidate, out string path)
     {
         candidate = new WindowCandidate();
+        path = "";
         if (hwnd == 0 || !NativeMethods.IsWindowVisible(hwnd)) return false;
         NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
         var root = NativeMethods.GetAncestor(hwnd, NativeMethods.GaRootOwner);
         if (root == 0) root = hwnd;
-        var partial = new WindowCandidate
+        var shape = new WindowCandidate
         {
             Handle = hwnd,
-            Title = ReadText(hwnd).Trim(),
             ClassName = ReadClass(hwnd),
             ProcessId = (int)pid,
             OwnerHandle = NativeMethods.GetWindow(hwnd, NativeMethods.GwOwner),
             RootOwnerHandle = root,
             ExStyle = NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GwlExStyle),
-            IsVisible = true,
-            CloakFlags = ReadCloak(hwnd),
-            VirtualDesktopSame = DesktopState(hwnd)
+            IsVisible = true
+        };
+        if (!WindowFilter.PassesShape(shape, context)) return false;
+        var partial = shape with
+        {
+            Title = ReadText(hwnd).Trim(),
+            CloakFlags = ReadCloak(hwnd)
         };
         if (!WindowFilter.NeedsProcess(partial, context)) return false;
-        var path = QueryProcessPath((int)pid);
+        if (!context.IncludeOtherVirtualDesktops)
+        {
+            partial = partial with { VirtualDesktopSame = DesktopState(hwnd) };
+            if (!WindowFilter.NeedsProcess(partial, context)) return false;
+        }
+        path = QueryProcessPath((int)pid);
         var process = string.IsNullOrEmpty(path) ? "" : Path.GetFileNameWithoutExtension(path);
         candidate = partial with { ProcessName = process };
         return WindowFilter.ShouldInclude(candidate, context);
     }
 
-    static WindowEntry ToEntry(WindowCandidate candidate, int index, IReadOnlyList<LiveMonitor> monitors)
+    static WindowEntry ToEntry(WindowCandidate candidate, int index, IReadOnlyList<LiveMonitor> monitors, string? processPath = null)
     {
         var iconPath = "";
         string? hostedName = null;
@@ -133,7 +147,7 @@ internal static class WindowEnumerator
         }
 
         if (iconPath.Length == 0)
-            iconPath = QueryProcessPath(candidate.ProcessId);
+            iconPath = processPath ?? QueryProcessPath(candidate.ProcessId);
 
         var named = hostedName ?? candidate.ProcessName;
         var hwnd = (nint)candidate.Handle;

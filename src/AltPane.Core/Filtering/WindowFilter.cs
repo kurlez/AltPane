@@ -96,12 +96,25 @@ public static class WindowFilter
     /// </summary>
     public static bool NeedsProcess(WindowCandidate candidate, FilterContext context)
     {
-        if (candidate.Handle == 0 || !candidate.IsVisible) return false;
-        if (context.CurrentProcessId != 0 && candidate.ProcessId == context.CurrentProcessId) return false;
-        if (DeniedClasses.Contains(candidate.ClassName ?? "")) return false;
+        if (!PassesShape(candidate, context)) return false;
         if ((candidate.CloakFlags & WinStyles.CloakApp) != 0) return false;
         if (candidate.CloakFlags != 0 && !context.IncludeOtherVirtualDesktops) return false;
         if (!context.IncludeOtherVirtualDesktops && candidate.VirtualDesktopSame == 0) return false;
+        if (string.IsNullOrWhiteSpace(candidate.Title)) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// The checks that need only the handle, class, process id, owner and extended style.
+    /// The enumerator runs these first so most hidden helper windows are dropped before
+    /// it reads the title, the DWM cloak bit, or asks Explorer about the virtual desktop.
+    /// False here always means <see cref="NeedsProcess"/> is false too.
+    /// </summary>
+    public static bool PassesShape(WindowCandidate candidate, FilterContext context)
+    {
+        if (candidate.Handle == 0 || !candidate.IsVisible) return false;
+        if (context.CurrentProcessId != 0 && candidate.ProcessId == context.CurrentProcessId) return false;
+        if (DeniedClasses.Contains(candidate.ClassName ?? "")) return false;
 
         var ex = candidate.ExStyle;
         var appWindow = (ex & WinStyles.WsExAppWindow) != 0;
@@ -111,7 +124,6 @@ public static class WindowFilter
             ? candidate.RootOwnerHandle != candidate.Handle
             : candidate.OwnerHandle != 0;
         if (owned && !appWindow) return false;
-        if (string.IsNullOrWhiteSpace(candidate.Title)) return false;
         return true;
     }
 

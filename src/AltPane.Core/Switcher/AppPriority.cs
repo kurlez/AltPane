@@ -156,6 +156,9 @@ public sealed class ForegroundDwell
         return left;
     }
 
+    /// <summary>When <see cref="Poll"/> will next have something to report, or null when nothing is pending.</summary>
+    public long? CommitDueMs => _current == 0 || _committed ? null : _since + DwellMs;
+
     public DwellResult Poll(long nowMs)
     {
         if (_current == 0 || _committed) return default;
@@ -250,7 +253,19 @@ public sealed class AppUsageTable
     }
 
     /// <summary>Remember the app without adding focus. Starts the one-day bootstrap clock.</summary>
-    public void NoteSeen(string? key, DateTime utc) => Touch(key, utc, 0);
+    /// <summary>
+    /// Returns true only when this is a new app. For a known app the decayed total at any
+    /// later time is the same whether or not this touch is saved, so callers need not save.
+    /// </summary>
+    public bool NoteSeen(string? key, DateTime utc)
+    {
+        var name = ProcessNames.Normalize(key);
+        if (name.Length == 0 || FrequentApps.IsSelf(name)) return false;
+        bool known;
+        lock (_gate) known = _rows.ContainsKey(name);
+        Touch(key, utc, 0);
+        return !known;
+    }
 
     public void NoteFocus(string? key, TimeSpan focused, DateTime utc, string? displayName = null, string? launchPath = null)
     {

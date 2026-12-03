@@ -267,6 +267,35 @@ public static class AppCatalog
         return next;
     }
 
+    /// <summary>
+    /// True when two scans found exactly the same apps in the same order. The periodic
+    /// rescan then skips republishing, which would rewrite the index file, rebuild the
+    /// display-name table and re-rank the sidebar for nothing.
+    /// </summary>
+    public static bool SameEntries(IReadOnlyList<AppEntry>? a, IReadOnlyList<AppEntry>? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var x = a[i];
+            var y = b[i];
+            if (ReferenceEquals(x, y)) continue;
+            if (x is null || y is null) return false;
+            if (x.Kind != y.Kind || x.Source != y.Source || x.IconIndex != y.IconIndex) return false;
+            if (!string.Equals(x.Id, y.Id, StringComparison.Ordinal)
+                || !string.Equals(x.Name, y.Name, StringComparison.Ordinal)
+                || !string.Equals(x.LaunchPath, y.LaunchPath, StringComparison.Ordinal)
+                || !string.Equals(x.ResolvedPath, y.ResolvedPath, StringComparison.Ordinal)
+                || !string.Equals(x.Arguments, y.Arguments, StringComparison.Ordinal)
+                || !string.Equals(x.WorkingDirectory, y.WorkingDirectory, StringComparison.Ordinal)
+                || !string.Equals(x.IconLocation, y.IconLocation, StringComparison.Ordinal)
+                || !string.Equals(x.ProcessName, y.ProcessName, StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
+
     public static void SaveIndex(string path, IReadOnlyList<AppEntry> apps)
     {
         WriteAtomic(path, JsonSerializer.Serialize(apps, Json));

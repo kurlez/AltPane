@@ -319,7 +319,31 @@ public static class FileIndexWatch
     public static readonly TimeSpan OverflowBackoff = TimeSpan.FromMinutes(5);
     public static readonly TimeSpan ReachableRecheck = TimeSpan.FromMinutes(1);
 
+    /// <summary>Wait this long after the last incremental change before rewriting the snapshot file.</summary>
+    public static readonly TimeSpan SnapshotSaveDelay = TimeSpan.FromMinutes(2);
+
     public static bool IsOverflow(Exception? error) => error is InternalBufferOverflowException;
+
+    /// <summary>
+    /// The settings that change what the built-in index walks. Saving any other setting
+    /// must not start a full disk walk. Order and case of the folder lists do not matter.
+    /// </summary>
+    public static string SettingsStamp(bool enabled, IReadOnlyList<string>? folders, IReadOnlyList<string>? exclusions)
+    {
+        static string Join(IReadOnlyList<string>? items)
+        {
+            if (items is null || items.Count == 0) return "";
+            var list = new List<string>(items.Count);
+            foreach (var item in items)
+            {
+                if (string.IsNullOrWhiteSpace(item)) continue;
+                list.Add(item.Trim().TrimEnd('\\', '/').ToUpperInvariant());
+            }
+            list.Sort(StringComparer.Ordinal);
+            return string.Join("\n", list);
+        }
+        return (enabled ? "1" : "0") + "\u0001" + Join(folders) + "\u0001" + Join(exclusions);
+    }
 
     /// <summary>
     /// The background walk runs only while the built-in index is on and Everything
