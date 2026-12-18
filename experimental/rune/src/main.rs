@@ -3,8 +3,10 @@
     windows_subsystem = "windows"
 )]
 
+mod bluetooth;
 mod catalog;
 mod commands;
+mod files;
 mod model;
 mod preferences;
 mod search;
@@ -12,11 +14,15 @@ mod usage;
 mod view;
 
 #[cfg(windows)]
+mod clipboard;
+#[cfg(windows)]
 mod controls;
 #[cfg(windows)]
 mod dialog;
 #[cfg(windows)]
 mod drag;
+#[cfg(windows)]
+mod fileops;
 #[cfg(windows)]
 mod folders;
 #[cfg(any(windows, test))]
@@ -25,6 +31,8 @@ mod icons;
 mod itemicons;
 #[cfg(windows)]
 mod native;
+#[cfg(windows)]
+mod probe;
 #[cfg(windows)]
 mod shell;
 #[cfg(windows)]
@@ -66,6 +74,7 @@ enum Page {
     List,
     Settings,
     Actions,
+    Bluetooth,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +96,10 @@ struct State {
     prefs: Preferences,
     scope: Scope,
     page: Page,
+    bt: bluetooth::Panel,
+    file_busy: Option<files::Command>,
+    file_feedback: Option<&'static str>,
+    resume_file: Option<Item>,
     pending: bool,
     revision: u64,
     screens: HashMap<isize, usize>,
@@ -127,6 +140,10 @@ impl State {
             prefs,
             scope: Scope::All,
             page: Page::List,
+            bt: Default::default(),
+            file_busy: None,
+            file_feedback: None,
+            resume_file: None,
             pending: false,
             revision: 0,
             screens: Default::default(),
@@ -243,7 +260,10 @@ impl State {
                     _ => {}
                 }
             }
-            self.desktop.loader.request(tasks.iter());
+            if self.sidebar() {
+                tasks.extend(self.shortcuts.iter().cloned());
+            }
+            self.desktop.loader.request(tasks.iter(), &mut self.icons);
             self.desktop.item_loader.request(&items);
         }
     }
@@ -307,11 +327,20 @@ impl State {
         let previous = self.selected();
         self.items = search::combine(self.jump_rows(), items);
         self.pending = !done;
-        self.restore_selection(previous);
+        // The app results can arrive before the cancelled file action's
+        // target. Only the final batch can restore the file by path.
+        let resume = if done {
+            self.resume_file.take().map(Pick::Item)
+        } else {
+            None
+        };
+        self.restore_selection(resume.filter(|p| self.find(p).is_some()).or(previous));
         true
     }
 
     fn search(&mut self, _: &mut Tx) {
+        self.resume_file = None;
+        self.file_feedback = None;
         self.last_key = Instant::now();
         self.page = Page::List;
         self.error = None;
@@ -329,11 +358,11 @@ impl State {
         };
         self.pending = req.wants_apps() || req.files_query().is_some();
         #[cfg(windows)]
-        if !self
-            .desktop
-            .search
-            .submit(self.revision, self.pending.then_some(req), false)
-            && self.pending
+        if !self.desktop.search.submit(
+            self.revision,
+            self.pending.then_some(req),
+            std::mem::take(&mut self.desktop.refresh_files),
+        ) && self.pending
         {
             self.pending = false;
             self.error = Some("搜索服务不可用");
@@ -345,6 +374,8 @@ impl State {
         self.update_list();
     }
     fn select(&mut self, i: usize) {
+        self.resume_file = None;
+        self.file_feedback = None;
         if i >= self.count() {
             return;
         }
@@ -358,6 +389,8 @@ impl State {
     // Keep the same row under the pointer for a click or drag hover.
     fn hover(&mut self, i: usize) {
         if self.visible().contains(&i) && i != self.model.index() {
+            self.resume_file = None;
+            self.file_feedback = None;
             self.hover_first = Some(self.visible().start);
             self.model.select(i);
             self.confirm = None;
@@ -365,6 +398,8 @@ impl State {
         }
     }
     fn step(&mut self, by: i32, wrap: bool) {
+        self.resume_file = None;
+        self.file_feedback = None;
         self.hover_first = None;
         self.model.advance(by, self.count(), wrap);
         self.confirm = None;
@@ -428,9 +463,10 @@ fn app() -> App<State> {
 fn main() {
     #[cfg(windows)]
     {
-        if folders::helper() {
+        if folders::helper() || itemicons::helper() || bluetooth::helper() {
             return;
         }
+        rune::set_app_icon_resource(1);
         shell::run(app());
     }
     #[cfg(not(windows))]

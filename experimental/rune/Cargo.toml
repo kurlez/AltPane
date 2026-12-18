@@ -1,6 +1,6 @@
 [package]
 name = "altpane-rune"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
 license = "MIT"
@@ -13,6 +13,9 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "ee8292efbc2fae95cba79
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
+    "Win32_Devices_Bluetooth",
+    "Win32_Devices_DeviceAndDriverInstallation",
+    "Win32_Devices_Properties",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Dwm",
@@ -22,7 +25,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Com",
     "Win32_System_DataExchange",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Pipes",
     "Win32_System_ProcessStatus",

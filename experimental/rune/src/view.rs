@@ -1,3 +1,6 @@
+mod devices;
+mod symbols;
+use crate::files::Command;
 use crate::preferences::Priority;
 use crate::*;
 use rune::{Color, Cx, El, SurfaceFit, TextStyle, Tx, col, el, row, spacer, text, text_input};
@@ -112,7 +115,7 @@ fn image(s: &State, e: &Entry) -> El {
                     .fill(Color::srgb(0xffcd65)),
             );
     }
-    tile(&e.process)
+    symbols::app(&e.process, 32.)
 }
 fn tile(name: &str) -> El {
     let colors = [0x357bd9, 0x7054be, 0x168374, 0x976135, 0x485fc0, 0x336482];
@@ -204,6 +207,11 @@ fn toolbar(s: &State) -> El {
         );
     }
     tabs.child(
+        button("蓝牙", false)
+            .key("bluetooth")
+            .on_press(State::toggle_radio),
+    )
+    .child(
         button("刷新", false)
             .key("refresh")
             .on_press(State::refresh),
@@ -219,8 +227,10 @@ fn fallback_item(s: &State, item: &Item) -> El {
         return el().size(32., 32.).pixels_fit(icon, SurfaceFit::Fit);
     }
     match item.kind {
-        Kind::Folder => tile("目录"),
-        Kind::App => tile(&item.title),
+        Kind::Folder => symbols::app("explorer", 32.),
+        Kind::App => s
+            .running_app(item)
+            .map_or_else(|| symbols::app(&item.title, 32.), |e| image(s, e)),
         Kind::File => tile(
             item.path
                 .extension()
@@ -352,7 +362,20 @@ fn item(s: &State, i: usize, pick: Pick) -> El {
         )
         .child(icon)
         .child(label);
-    if !badge.is_empty() {
+    if selected
+        && s.scope != Scope::Jump
+        && let Pick::Item(file) = &pick
+        && file.kind != Kind::App
+    {
+        for action in [Command::Copy, Command::MoveTo] {
+            let target = file.clone();
+            result = result.child(
+                button(action.label(), true)
+                    .key(format!("quick-{action:?}"))
+                    .on_press(move |s: &mut State, tx: &mut Tx| s.do_file(&target, action, tx)),
+            );
+        }
+    } else if !badge.is_empty() {
         result = result.child(small(badge).truncate_fade().color(if selected {
             accent()
         } else {
@@ -459,13 +482,17 @@ fn sidebar(s: &State) -> El {
                 .h(36.)
                 .w_full()
                 .center_y()
-                .gap(8.)
-                .px(6.)
+                .gap(6.)
+                .px(4.)
                 .radius(6.)
                 .key(format!("quick-{i}"))
                 .hover_fill(Color::srgb(0x263346))
-                .child(small(format!("F{}", i + 1)).color(accent()))
+                .child(s.icons.get(&(entry.hwnd, entry.pid)).map_or_else(
+                    || symbols::app(&entry.process, 18.),
+                    |pixels| el().size(18., 18.).pixels_fit(pixels, SurfaceFit::Fit),
+                ))
                 .child(caption)
+                .child(small(format!("F{}", i + 1)).color(accent()))
                 .on_press(move |s: &mut State, tx: &mut Tx| {
                     s.activate(Pick::Window(entry.clone()), false, false, false, tx)
                 }),
@@ -672,6 +699,23 @@ fn actions(s: &State) -> El {
                         },
                     ),
                 );
+            } else {
+                for command in [
+                    Command::Copy,
+                    Command::Cut,
+                    Command::Path,
+                    Command::CopyTo,
+                    Command::MoveTo,
+                ] {
+                    let target = item.clone();
+                    body = body.child(
+                        action_button(command.label(), command.shortcut())
+                            .key(format!("file-{command:?}"))
+                            .on_press(move |s: &mut State, tx: &mut Tx| {
+                                s.do_file(&target, command, tx)
+                            }),
+                    );
+                }
             }
             body = body.child(action_button("在资源管理器中显示", "").on_press(
                 move |s: &mut State, tx: &mut Tx| s.activate(pick.clone(), false, false, true, tx),
@@ -707,6 +751,17 @@ fn footer(s: &State) -> El {
                 .on_press(State::show_settings),
         );
     }
+    if let Some(msg) = s.file_feedback {
+        return foot.child(spacer()).child(small(msg).color(accent()));
+    }
+    if let Some(command) = s.file_busy {
+        let msg = if command.picker() {
+            "正在处理文件…"
+        } else {
+            "正在写入剪贴板…"
+        };
+        return foot.child(spacer()).child(small(msg).color(accent()));
+    }
     if s.scope != Scope::Jump && s.prefs.on(Setting::Metrics) {
         foot = foot.child(el().w(8.)).child(small(format!(
             "CPU {:.0}%    内存 {:.0}%",
@@ -724,6 +779,21 @@ fn footer(s: &State) -> El {
             .child(cap("Esc"))
             .child(small("返回对话框"));
     }
+    if matches!(
+        s.selected(),
+        Some(Pick::Item(Item {
+            kind: Kind::File | Kind::Folder,
+            ..
+        }))
+    ) {
+        return foot
+            .child(cap("Ctrl+C"))
+            .child(small("复制"))
+            .child(cap("Ctrl+X"))
+            .child(small("剪切"))
+            .child(cap("→"))
+            .child(small("操作"));
+    }
     foot.child(cap("Ctrl+E"))
         .child(small("文件夹"))
         .child(cap("↑ ↓"))
@@ -735,6 +805,9 @@ fn footer(s: &State) -> El {
 }
 
 pub fn panel(s: &State, _: &mut Cx<State>) -> El {
+    if s.page == Page::Bluetooth {
+        return devices::view(s);
+    }
     let header = if s.page == Page::Settings {
         row()
             .w_full()
@@ -768,6 +841,7 @@ pub fn panel(s: &State, _: &mut Cx<State>) -> El {
             Page::List => results(s).key("list"),
             Page::Settings => settings(s).key("settings-page"),
             Page::Actions => actions(s).key("actions-page"),
+            Page::Bluetooth => unreachable!(),
         })
         .child(rule())
         .child(footer(s))

@@ -3,6 +3,15 @@ use preferences::{Priority, Sort};
 use std::time::Duration;
 
 impl State {
+    pub fn exit(&mut self, tx: &mut Tx) {
+        #[cfg(windows)]
+        if self.file_busy.is_some() {
+            self.desktop.exit_after_file = true;
+            self.hide();
+            return;
+        }
+        tx.quit();
+    }
     pub fn show_settings(&mut self, tx: &mut Tx) {
         if self.scope == Scope::Jump {
             return;
@@ -207,16 +216,21 @@ impl State {
         }
     }
     pub(super) fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.page == Page::Bluetooth {
+            return self.bt_key(ev, tx);
+        }
         if self.query.preedit().is_some_and(|(s, _)| !s.is_empty()) {
             return false;
         }
         let mods = ev.mods;
         let blank = self.query.text.is_empty();
         match ev.key {
-            Key::Command('q') => tx.quit(),
+            Key::Command('q') => self.exit(tx),
             Key::Escape => self.escape(tx),
             Key::Command(',') => self.show_settings(tx),
             _ if self.page == Page::Settings => return false,
+            Key::Command('b') if !mods.shift => self.toggle_radio(tx),
+            Key::Command('c' | 'x' | 'm') if self.file_key(ev, tx) => {}
             Key::Command('e') => self.toggle_folders(tx),
             Key::Command('f') => {
                 self.page = Page::List;

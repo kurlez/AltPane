@@ -1,3 +1,4 @@
+mod file_tasks;
 use crate::*;
 use rune::{
     Align, AppHandle, CloseResponse, DisplayTarget, OverlayPlacement, ScreenEdge, SharedWindowSpec,
@@ -16,7 +17,7 @@ use trigger::Event;
 const APP_ID: &str = "io.github.kurlez.AltPaneRune";
 const DRAG_TITLE: &str = "AltPane Rune Drag";
 pub struct Desktop {
-    me: AppHandle<State>,
+    pub me: AppHandle<State>,
     pub tray: Option<Tray>,
     pub loader: icons::Loader,
     pub item_loader: itemicons::Loader,
@@ -35,6 +36,9 @@ pub struct Desktop {
     folder_probe: Option<Arc<AtomicBool>>,
     navigation: Option<Arc<AtomicBool>>,
     pub pending_opens: usize,
+    pub exit_after_file: bool,
+    pub refresh_files: bool,
+    pub file_complete: Option<&'static str>,
     deferred_error: Option<&'static str>,
     pub notice: Option<&'static str>,
 }
@@ -283,6 +287,7 @@ impl State {
         self.items.clear();
         self.load_windows();
         self.search(tx);
+        self.file_feedback = self.desktop.file_complete.take();
         if let Some(error) = self.desktop.deferred_error.take() {
             self.error = Some(error);
         }
@@ -295,7 +300,9 @@ impl State {
         tx.focus_when_shown("query", false);
     }
     fn summon(&mut self, tx: &mut Tx) {
-        if self.desktop.active {
+        if self.desktop.active && self.page == Page::Bluetooth {
+            self.toggle_radio(tx);
+        } else if self.desktop.active {
             self.step(1, true);
         } else {
             self.show(Scope::All, tx);
@@ -387,6 +394,7 @@ impl State {
         self.recent.clear();
         self.items.clear();
         self.confirm = None;
+        self.resume_file = None;
         self.query = search_field();
         self.scope = Scope::All;
         self.page = Page::List;
@@ -560,6 +568,23 @@ impl State {
     }
 }
 fn tray_icon() -> TrayIcon {
+    // Use the same resource as Explorer and the Rune windows.
+    use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
+    unsafe {
+        let icon = LoadImageW(
+            GetModuleHandleW(std::ptr::null()),
+            std::ptr::without_provenance(1), // MAKEINTRESOURCEW(1)
+            IMAGE_ICON,
+            32,
+            32,
+            LR_SHARED,
+        );
+        if !icon.is_null()
+            && let Some(bytes) = icons::native::render(icon)
+        {
+            return TrayIcon::rgba(32, 32, bytes);
+        }
+    }
     let mut pixels = vec![0; 32 * 32 * 4];
     for y in 4..28 {
         for x in 1..31 {
@@ -580,6 +605,7 @@ fn menu(paused: bool) -> Vec<TrayItem> {
         TrayItem::action("open", "切换窗口    Ctrl+Alt+空格"),
         TrayItem::action("apps", "启动应用"),
         TrayItem::action("files", "查找文件"),
+        TrayItem::action("bluetooth", "蓝牙设备"),
         TrayItem::Separator,
         TrayItem::action("settings", "设置"),
         TrayItem::action(
@@ -602,7 +628,11 @@ fn make_tray(me: AppHandle<State>) -> Option<Tray> {
         move |ev| match ev {
             TrayEvent::Activate { .. } => me.update(State::summon),
             TrayEvent::Menu(id) => match id.as_str() {
-                "quit" => me.quit(),
+                "quit" => me.update(State::exit),
+                "bluetooth" => me.update(|s, tx| {
+                    s.show(Scope::All, tx);
+                    s.toggle_radio(tx);
+                }),
                 "pause" => me.update(|s, _| {
                     s.desktop.paused = !s.desktop.paused;
                     s.desktop.held = false;
@@ -681,6 +711,9 @@ pub fn run(app: App<State>) {
                 folder_probe: None,
                 navigation: None,
                 pending_opens: 0,
+                exit_after_file: false,
+                refresh_files: false,
+                file_complete: None,
                 deferred_error: None,
                 notice: None,
                 jump: None,

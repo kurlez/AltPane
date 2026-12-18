@@ -16,7 +16,7 @@ use windows_sys::Win32::{
 };
 use windows_sys::core::{GUID, HRESULT, IUnknown_Vtbl, w};
 
-const STORE_PREFIX: &str = r"shell:AppsFolder\";
+pub(crate) const STORE_PREFIX: &str = r"shell:AppsFolder\";
 const SKIP: u32 = FILE_ATTRIBUTE_HIDDEN
     | FILE_ATTRIBUTE_SYSTEM
     | FILE_ATTRIBUTE_REPARSE_POINT
@@ -243,7 +243,7 @@ fn walk(roots: &[(GUID, u8)], apps: bool, limit: usize) -> Vec<Item> {
     rows
 }
 
-fn valid_app_id(id: &str) -> bool {
+pub(crate) fn valid_app_id(id: &str) -> bool {
     id.len() <= 256
         && id.split_once('!').is_some_and(|(package, app)| {
             package.contains('_')

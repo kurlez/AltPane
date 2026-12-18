@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 #[cfg(any(windows, test))]
 mod ipc;
 #[cfg(windows)]
-mod shell;
+pub(crate) mod shell;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {

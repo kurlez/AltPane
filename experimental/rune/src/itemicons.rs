@@ -1,13 +1,18 @@
-//! Shell stock icons only. Never give Shell a path, extension, shortcut or
-//! PIDL from a search result: even "just" asking for its icon could touch a
-//! remote share or load a third-party icon handler.
+//! Visible launcher entries get their own app icons. Untrusted file and
+//! folder queries use stock icons without ever probing a result's path.
+
+mod link;
+mod probe;
+pub(crate) use probe::{Probe, helper};
+
 use crate::catalog::{Item, Kind};
 use rune::{AppHandle, Pixels};
 use std::collections::HashMap;
 use std::mem::size_of;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::null;
 use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
     UI::{
@@ -62,10 +67,79 @@ fn icon(id: SHSTOCKICONID) -> Option<Pixels> {
     }
 }
 
+const APP_CAPACITY: usize = 192;
+const SUCCESS_TTL: Duration = Duration::from_secs(900);
+const FAILURE_TTL: Duration = Duration::from_secs(15);
+
+struct Cached {
+    pixels: Option<Pixels>,
+    expires: Instant,
+    touched: Instant,
+}
+
+#[derive(Default)]
+struct AppCache(HashMap<PathBuf, Cached>);
+
+impl AppCache {
+    fn hit(&mut self, path: &Path, now: Instant) -> Option<&Option<Pixels>> {
+        let cached = self.0.get_mut(path)?;
+        if cached.expires <= now {
+            return None;
+        }
+        cached.touched = now;
+        Some(&cached.pixels)
+    }
+
+    fn store(&mut self, path: PathBuf, pixels: Option<Pixels>, now: Instant) {
+        if self.0.len() >= APP_CAPACITY
+            && !self.0.contains_key(&path)
+            && let Some(key) = self
+                .0
+                .iter()
+                .min_by_key(|(_, c)| c.touched)
+                .map(|(key, _)| key.clone())
+        {
+            self.0.remove(&key);
+        }
+        let ttl = if pixels.is_some() {
+            SUCCESS_TTL
+        } else {
+            FAILURE_TTL
+        };
+        self.0.insert(
+            path,
+            Cached {
+                pixels,
+                expires: now + ttl,
+                touched: now,
+            },
+        );
+    }
+}
+
 #[derive(Default, Clone)]
 struct Batch {
     generation: u64,
     jobs: Vec<(PathBuf, SHSTOCKICONID)>,
+}
+
+fn publish(
+    me: &AppHandle<crate::State>,
+    queue: &Arc<Mutex<Batch>>,
+    generation: u64,
+    icons: &HashMap<PathBuf, Pixels>,
+) {
+    let icons = icons.clone();
+    let source = queue.clone();
+    me.update_if(move |s, _| {
+        if !Arc::ptr_eq(&source, &s.desktop.item_loader.latest)
+            || source.lock().unwrap().generation != generation
+        {
+            return false;
+        }
+        s.item_icons = icons;
+        true
+    });
 }
 
 pub struct Loader {
@@ -81,39 +155,55 @@ impl Loader {
         let _ = std::thread::Builder::new()
             .name("item-icons".into())
             .spawn(move || {
-                if unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) } < 0 {
-                    return;
-                }
-                // Only the finite set of IDs returned by category() is cached.
-                let mut cache = HashMap::new();
+                let com = unsafe { CoInitializeEx(null(), COINIT_MULTITHREADED as u32) } >= 0;
+                let mut stock = HashMap::new();
+                let mut apps = AppCache::default();
+                let mut probe = Probe::default();
                 let mut last = 0;
-                'batches: while rx.recv().is_ok() {
+                while rx.recv().is_ok() {
                     let batch = queue.lock().unwrap().clone();
                     if last == batch.generation || batch.jobs.is_empty() {
                         continue;
                     }
                     last = batch.generation;
                     let mut icons = HashMap::new();
+                    let mut missing = Vec::new();
                     for (path, id) in batch.jobs {
-                        if queue.lock().unwrap().generation != batch.generation {
-                            continue 'batches;
-                        }
-                        if let Some(image) = cache.entry(id).or_insert_with(|| icon(id)) {
+                        if id == SIID_APPLICATION {
+                            // Only Kind::App maps to this ID. A file result with
+                            // the same extension always takes the stock path.
+                            match apps.hit(&path, Instant::now()) {
+                                Some(Some(image)) => {
+                                    icons.insert(path, image.clone());
+                                }
+                                Some(None) => {}
+                                None => missing.push(path),
+                            }
+                        } else if com
+                            && let Some(image) = stock.entry(id).or_insert_with(|| icon(id))
+                        {
                             icons.insert(path, image.clone());
                         }
                     }
-                    let source = queue.clone();
-                    me.update_if(move |s, _| {
-                        if !Arc::ptr_eq(&source, &s.desktop.item_loader.latest)
-                            || source.lock().unwrap().generation != batch.generation
-                        {
-                            return false;
+                    // Cached icons are ready before the first expensive lookup.
+                    publish(&me, &queue, last, &icons);
+                    for path in missing {
+                        if queue.lock().unwrap().generation != last {
+                            break;
                         }
-                        s.item_icons = icons;
-                        true
-                    });
+                        let image = probe
+                            .app_icon(&path)
+                            .map(|data| Pixels::from_rgba(32, 32, data));
+                        apps.store(path.clone(), image.clone(), Instant::now());
+                        if let Some(image) = image {
+                            icons.insert(path, image);
+                            publish(&me, &queue, last, &icons);
+                        }
+                    }
                 }
-                unsafe { CoUninitialize() };
+                if com {
+                    unsafe { CoUninitialize() };
+                }
             });
         Self { latest, wake }
     }
@@ -159,6 +249,14 @@ mod tests {
             title: String::new(),
         };
         assert_eq!(category(&item(Kind::App, "shortcut.lnk")), SIID_APPLICATION);
+        for name in [
+            "fake.exe",
+            "app.lnk",
+            "appref-ms",
+            r"shell:AppsFolder\org_abc!App",
+        ] {
+            assert_ne!(category(&item(Kind::File, name)), SIID_APPLICATION);
+        }
         assert_eq!(category(&item(Kind::Folder, "folder.zip")), SIID_FOLDER);
         assert_eq!(category(&item(Kind::File, "archive.ZIP")), SIID_ZIPFILE);
         assert_eq!(
@@ -166,5 +264,28 @@ mod tests {
             SIID_IMAGEFILES
         );
         assert_eq!(category(&item(Kind::File, "thing.custom")), SIID_DOCASSOC);
+    }
+
+    #[test]
+    fn app_cache_bounds_memory_and_retries_failed_icons() {
+        let mut cache = AppCache::default();
+        let now = Instant::now();
+        for n in 0..APP_CAPACITY {
+            cache.store(
+                format!("app{n}").into(),
+                None,
+                now + Duration::from_millis(n as u64),
+            );
+        }
+        let key = Path::new("app0");
+        assert!(matches!(
+            cache.hit(key, now + Duration::from_secs(1)),
+            Some(None)
+        ));
+        cache.store("new".into(), None, now + Duration::from_secs(2));
+        assert_eq!(cache.0.len(), APP_CAPACITY);
+        assert!(cache.0.contains_key(key));
+        assert!(!cache.0.contains_key(Path::new("app1")));
+        assert!(cache.hit(key, now + FAILURE_TTL).is_none());
     }
 }

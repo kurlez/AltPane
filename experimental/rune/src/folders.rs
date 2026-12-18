@@ -6,21 +6,16 @@ mod recent;
 
 use std::{
     collections::HashSet,
-    io::{self, Read, Write},
-    os::windows::{io::AsRawHandle, process::CommandExt},
+    io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    ptr::null_mut,
     sync::atomic::{AtomicBool, Ordering},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
-use windows_sys::Win32::System::{Pipes::PeekNamedPipe, Threading::CREATE_NO_WINDOW};
 
 const PROBE: &str = "--altpane-folder-probe";
 const OPEN_ONLY: &str = "--altpane-open-folders";
 const TIMEOUT: Duration = Duration::from_millis(1500);
-const MAX_BYTES: usize = 512 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
@@ -35,15 +30,7 @@ pub fn helper() -> bool {
     if !recent && !std::env::args_os().skip(1).eq([OPEN_ONLY]) {
         return false;
     }
-    // A crashed parent cannot enforce its deadline. Keep the helper short-lived
-    // even if its parent exits during a call into Explorer.
-    if thread::Builder::new()
-        .spawn(|| {
-            thread::sleep(TIMEOUT * 2);
-            std::process::exit(0);
-        })
-        .is_err()
-    {
+    if !crate::probe::watchdog(TIMEOUT * 2) {
         return true;
     }
     let links = recent.then(|| thread::Builder::new().spawn(recent::enumerate));
@@ -67,61 +54,8 @@ pub fn collect(recent: bool, live: &AtomicBool) -> Vec<Folder> {
     if !live.load(Ordering::Acquire) {
         return Vec::new();
     }
-    let Ok(exe) = std::env::current_exe() else {
-        return Vec::new();
-    };
-    let Ok(mut child) = Command::new(exe)
-        .arg(if recent { PROBE } else { OPEN_ONLY })
-        .creation_flags(CREATE_NO_WINDOW)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .stdout(Stdio::piped())
-        .spawn()
-    else {
-        return Vec::new();
-    };
-    let deadline = Instant::now() + TIMEOUT;
-    let mut data = Vec::new();
-    if let Some(mut pipe) = child.stdout.take() {
-        let mut buf = [0; 8192];
-        // Read only available bytes; a blocking read_to_end can hang even
-        // after the helper exits if a shell component inherited the pipe.
-        while live.load(Ordering::Acquire) && Instant::now() < deadline && data.len() < MAX_BYTES {
-            let done = !matches!(child.try_wait(), Ok(None));
-            let mut available = 0;
-            let ok = unsafe {
-                PeekNamedPipe(
-                    pipe.as_raw_handle(),
-                    null_mut(),
-                    0,
-                    null_mut(),
-                    &mut available,
-                    null_mut(),
-                )
-            };
-            if ok == 0 {
-                break;
-            }
-            if available == 0 {
-                if done {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(12));
-                continue;
-            }
-            let size = (available as usize)
-                .min(buf.len())
-                .min(MAX_BYTES - data.len());
-            match pipe.read(&mut buf[..size]) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => data.extend_from_slice(&buf[..n]),
-            }
-        }
-    }
-    if matches!(child.try_wait(), Ok(None)) {
-        let _ = child.kill();
-    }
-    decode(&data)
+    let mode = if recent { PROBE } else { OPEN_ONLY };
+    decode(&crate::probe::capture(mode, &[], TIMEOUT, live))
 }
 
 fn valid_path(path: &str) -> bool {

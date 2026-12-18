@@ -257,3 +257,119 @@ fn drag_hit_testing_includes_only_visible_rows_and_sidebar_entries() {
     assert_eq!(view::drag_row(s, 142., 184.), None);
     assert_eq!(view::drag_row(s, 550., 469.), None);
 }
+
+#[test]
+fn file_actions_target_the_selected_result_and_preserve_text_shortcuts() {
+    use files::Command::*;
+    let mut ui = start();
+    click(&mut ui, "files");
+    press(&mut ui, Key::Text("项目".into()));
+    press(&mut ui, Key::Down);
+    let target = ui.state.selected().unwrap();
+    for action in [Copy, MoveTo] {
+        click(&mut ui, &format!("quick-{action:?}"));
+        assert_eq!(ui.state.file_feedback, Some(action.feedback()));
+        assert_eq!(ui.state.selected().as_ref(), Some(&target));
+    }
+    for action in [Cut, Copy, Path, CopyTo, MoveTo] {
+        click(&mut ui, "more");
+        click(&mut ui, &format!("file-{action:?}"));
+        assert_eq!(ui.state.page, Page::List);
+        assert_eq!(ui.state.file_feedback, Some(action.feedback()));
+        assert_eq!(ui.state.selected().as_ref(), Some(&target));
+    }
+    for (key, shift, action) in [
+        ('c', false, Copy),
+        ('x', false, Cut),
+        ('c', true, Path),
+        ('m', true, MoveTo),
+    ] {
+        modified(&mut ui, Key::Command(key), true, shift);
+        assert_eq!(ui.state.file_feedback, Some(action.feedback()));
+    }
+    press(&mut ui, Key::Up);
+    modified(&mut ui, Key::Command('a'), true, false);
+    modified(&mut ui, Key::Command('c'), true, false);
+    assert_eq!(ui.state.file_feedback, None);
+    assert_eq!(ui.state.query.text, "项目");
+}
+
+#[test]
+fn only_search_results_for_files_and_directories_offer_file_commands() {
+    let mut ui = start();
+    assert!(ui.find("quick-Copy").is_none());
+    click(&mut ui, "apps");
+    assert!(ui.find("quick-MoveTo").is_none());
+    click(&mut ui, "more");
+    assert!(ui.find("file-Cut").is_none());
+    press(&mut ui, Key::Escape);
+    click(&mut ui, "files");
+    press(&mut ui, Key::Text("folder:项目".into()));
+    assert_eq!(ui.state.items[0].kind, Kind::Folder);
+    click(&mut ui, "quick-Copy");
+    assert_eq!(
+        ui.state.file_feedback,
+        Some(files::Command::Copy.feedback())
+    );
+    ui.state.scope = Scope::Jump;
+    ui.state.recent = vec!["/Projects".into()];
+    press(&mut ui, Key::Escape);
+    assert!(ui.find("quick-Copy").is_none());
+    modified(&mut ui, Key::Command('m'), true, true);
+    assert_eq!(ui.state.file_feedback, None);
+}
+
+#[test]
+fn cancelled_picker_resumes_by_path_unless_the_user_navigates() {
+    let mut ui = start();
+    click(&mut ui, "files");
+    press(&mut ui, Key::Text("项目".into()));
+    let rows = ui.state.items.clone();
+    let id = ui.state.revision;
+    ui.state.resume_file = Some(rows[1].clone());
+    assert!(ui.state.receive(id, vec![], false));
+    assert!(ui.state.receive(id, rows.clone(), true));
+    assert_eq!(ui.state.model.index(), 1);
+    ui.state.resume_file = Some(rows[1].clone());
+    press(&mut ui, Key::Up);
+    assert!(ui.state.receive(id, rows, true));
+    assert_eq!(ui.state.model.index(), 0);
+}
+
+#[test]
+fn bluetooth_search_connection_and_confirmation_are_separate_from_main_search() {
+    let mut ui = start();
+    press(&mut ui, Key::Text("edge".into()));
+    let prior = ui.state.selected();
+    click(&mut ui, "bluetooth");
+    assert_eq!(ui.state.bt.count(), 5);
+    press(&mut ui, Key::Text("Travel".into()));
+    assert_eq!(ui.state.bt.count(), 1);
+    let id = ui.state.bt.row(0).unwrap().id;
+    assert!(!ui.state.bt.row(0).unwrap().connected);
+    click(&mut ui, &format!("connect-{id}"));
+    assert!(ui.state.bt.row(0).unwrap().connected);
+    press(&mut ui, Key::Enter);
+    press(&mut ui, Key::Enter);
+    assert!(ui.state.bt.row(0).unwrap().connected);
+    assert_eq!(ui.state.bt.confirm.map(|p| p.0), Some(id));
+    press(&mut ui, Key::Escape);
+    assert!(ui.state.bt.confirm.is_none());
+    assert_eq!(ui.state.bt.query.text, "Travel");
+    press(&mut ui, Key::Enter);
+    modified(&mut ui, Key::Enter, true, false);
+    assert!(!ui.state.bt.row(0).unwrap().connected);
+    press(&mut ui, Key::Escape);
+    press(&mut ui, Key::Escape);
+    assert_eq!(ui.state.page, Page::List);
+    assert_eq!(ui.state.query.text, "edge");
+    assert_eq!(ui.state.selected(), prior);
+    modified(&mut ui, Key::Command('b'), true, false);
+    assert_eq!(ui.state.page, Page::Bluetooth);
+    press(&mut ui, Key::End);
+    let selected = ui.state.bt.row(ui.state.bt.index).unwrap().id;
+    press(&mut ui, Key::Enter);
+    let device = ui.state.bt.row(ui.state.bt.index).unwrap();
+    assert_eq!(device.id, selected);
+    assert!(device.connected);
+}
