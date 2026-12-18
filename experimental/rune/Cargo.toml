@@ -1,0 +1,19 @@
+[package]
+name = "altpane-rune"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+[features]
+preview = ["rune/tooling", "rune/png", "rune/x11"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "ee8292efbc2fae95cba793cdda7db67c8221f25f", default-features = false, features = ["cpu-boot", "desktop-shell", "embedded-sans", "text-edit", "text-full", "retained-paint", "partial-damage", "wgsl-compiler"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[profile.release]
+strip = true
+opt-level = 2
