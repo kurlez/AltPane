@@ -49,6 +49,48 @@ fn type_search_clear_and_move_selection() {
 }
 
 #[test]
+fn alt_tab_promotes_one_window_then_cycles_the_frozen_order() {
+    let mut ui = start();
+    let original = ui.state.model.entries().to_vec();
+    let ids = |s: &State| s.model.rows().map(|e| e.hwnd).collect::<Vec<_>>();
+    ui.state.prefer_alt_tab((4, 13));
+    assert_eq!(ids(&ui.state), [1, 4, 2, 3, 5, 6, 7, 8]);
+    assert_eq!(ui.state.model.selected(), Some(&original[3]));
+    press(&mut ui, Key::Tab);
+    assert_eq!(ui.state.model.selected(), Some(&original[1]));
+    modified(&mut ui, Key::Tab, false, true);
+    assert_eq!(ui.state.model.selected(), Some(&original[3]));
+    // Clearing search restores the ordinary snapshot, including code order.
+    press(&mut ui, Key::Text("edge".into()));
+    press(&mut ui, Key::Escape);
+    assert_eq!(ids(&ui.state), [1, 2, 3, 4, 5, 6, 7, 8]);
+    assert_eq!(ui.state.model.selected(), Some(&original[1]));
+}
+
+#[test]
+fn alt_tab_respects_explicit_choices_and_rechecks_the_window_identity() {
+    let mut ui = start();
+    let s = &mut ui.state;
+    let default = s.selected();
+    s.prefer_alt_tab((4, 99));
+    s.prefer_alt_tab((99, 13));
+    s.prefer_alt_tab((1, 10));
+    assert_eq!(s.selected(), default);
+    s.prefs.toggle(Setting::SmartTab);
+    s.prefer_alt_tab((4, 13));
+    assert_eq!(s.selected(), default);
+    s.prefs.toggle(Setting::SmartTab);
+    s.prefs.sort = preferences::Sort::Focus;
+    s.prefer_alt_tab((4, 13));
+    assert_eq!(s.selected(), default);
+    s.prefs.sort = preferences::Sort::Recent;
+    let name = s.model.entries()[3].process.to_lowercase();
+    s.prefs.priority.insert(name, preferences::Priority::Rare);
+    s.prefer_alt_tab((4, 13));
+    assert_eq!(s.selected(), default);
+}
+
+#[test]
 fn enter_ignores_empty_results_and_commits_selection() {
     let mut ui = start();
     press(&mut ui, Key::Text("no matches here".into()));

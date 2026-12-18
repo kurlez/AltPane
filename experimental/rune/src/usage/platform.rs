@@ -1,9 +1,10 @@
 use super::Report;
 use super::history::History;
 use super::load::{Process, Snapshot};
+use super::switches::Switches;
 use crate::{model::Entry, native};
-use std::cell::Cell;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::mem::size_of;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
@@ -39,6 +40,7 @@ use windows_sys::Win32::{
 
 struct State {
     history: History,
+    switches: Option<Switches>,
     roots: Vec<u32>,
     generation: u64,
     stop: bool,
@@ -68,6 +70,7 @@ impl Sampler {
             wake: unsafe { OwnedHandle::from_raw_handle(event) },
             state: Mutex::new(State {
                 history: History::load("", 0, Instant::now()),
+                switches: None,
                 roots: Vec::new(),
                 generation: 0,
                 stop: false,
@@ -89,6 +92,24 @@ impl Sampler {
             .as_ref()
             .map(|s| s.state.lock().unwrap().history.minutes(Instant::now()))
             .unwrap_or_default()
+    }
+
+    pub fn track_switches(&self, enabled: bool) {
+        if let Some(shared) = &self.shared {
+            let mut state = shared.state.lock().unwrap();
+            if enabled != state.switches.is_some() {
+                state.switches = enabled.then(Switches::default);
+            }
+        }
+    }
+
+    pub fn alt_tab_target(&self, current: &Entry, at: Instant) -> Option<(isize, u32)> {
+        let mut state = self.shared.as_ref()?.state.lock().unwrap();
+        let switches = state.switches.as_mut()?;
+        let id = (current.hwnd, current.pid);
+        // A rapid second Alt+Tab may beat its foreground notification.
+        switches.note(id, at);
+        switches.target(id, at)
     }
 
     pub fn watch(&self, rows: &[Entry]) {
@@ -121,9 +142,10 @@ impl Drop for Sampler {
 }
 
 // Out-of-context WinEvents run on the thread which installed the hook.
-// Only the last pending foreground change matters for the one-second dwell.
+// Keep fast alternations even when several arrive in one message pump.
+// Do all window inspection outside the callback.
 thread_local! {
-    static CHANGED: Cell<Option<(HWND, u32)>> = const { Cell::new(None) };
+    static CHANGED: RefCell<VecDeque<(HWND, u32)>> = const { RefCell::new(VecDeque::new()) };
 }
 
 unsafe extern "system" fn foreground_event(
@@ -135,7 +157,12 @@ unsafe extern "system" fn foreground_event(
     _: u32,
     time: u32,
 ) {
-    CHANGED.set(Some((hwnd, time)));
+    CHANGED.with_borrow_mut(|events| {
+        if events.len() == 16 {
+            events.pop_front();
+        }
+        events.push_back((hwnd, time));
+    });
 }
 
 fn focus_name(hwnd: HWND, time: u32) -> Option<String> {
@@ -215,6 +242,7 @@ fn run(shared: &Shared, send: impl Fn(Report)) {
     let mut generation = 0;
     let mut next_load = Instant::now();
     let mut next_save = Instant::now() + Duration::from_secs(60);
+    let mut events = VecDeque::new();
 
     loop {
         let mut msg = MSG::default();
@@ -225,7 +253,28 @@ fn run(shared: &Shared, send: impl Fn(Report)) {
         }
         let now = Instant::now();
         let current = unsafe { GetForegroundWindow() };
-        let event = CHANGED.take();
+        CHANGED.with_borrow_mut(|pending| std::mem::swap(&mut events, pending));
+        let event = events.back().copied();
+        if (!events.is_empty() || hwnd != current)
+            && shared.state.lock().unwrap().switches.is_some()
+        {
+            let tick = unsafe { GetTickCount() };
+            let shell = unsafe { GetShellWindow() };
+            // Include the actual foreground on startup and if the hook is unavailable.
+            if hwnd != current && event.is_none_or(|(h, _)| h != current) {
+                events.push_back((current, tick));
+            }
+            for &(window, stamp) in &events {
+                let age = Duration::from_millis(tick.wrapping_sub(stamp).into());
+                if let Some(at) = now.checked_sub(age)
+                    && let Some((pid, _)) = native::switchable_window(window, shell)
+                    && let Some(switches) = shared.state.lock().unwrap().switches.as_mut()
+                {
+                    switches.note((window as isize, pid), at);
+                }
+            }
+        }
+        events.clear();
         if hwnd != current {
             hwnd = current;
             let time = event

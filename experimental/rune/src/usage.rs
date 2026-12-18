@@ -23,6 +23,8 @@ mod history;
 mod load;
 #[cfg(windows)]
 mod platform;
+#[cfg(any(windows, test))]
+mod switches;
 #[cfg(windows)]
 pub use platform::Sampler;
 

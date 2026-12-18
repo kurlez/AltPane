@@ -61,6 +61,13 @@ impl Model {
         self.index = i;
     }
 
+    // Move only the predicted window. A second Tab still reaches the usual
+    // first candidate. The next filter rebuilds the original snapshot order.
+    #[cfg(any(windows, test))]
+    pub fn promote(&mut self, position: usize) {
+        self.order[self.index..=position].rotate_right(1);
+    }
+
     pub fn update_paths(&mut self, paths: HashMap<isize, String>) {
         self.paths = paths;
         self.keys.take();

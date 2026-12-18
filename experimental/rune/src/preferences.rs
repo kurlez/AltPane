@@ -61,6 +61,7 @@ options! {
     WinTab=>"接管 Win+Tab"=false,
     Classic=>"松开 Alt 立即切换"=false,
     WinAlone=>"单按 Win 打开应用"=false,
+    SmartTab=>"Alt+Tab 短期配对"=true,
     Jump=>"文件对话框 Ctrl+G"=true,
     Mirror=>"在所有屏幕显示面板"=true,
     Move=>"切换时移到鼠标所在屏"=false,
@@ -219,5 +220,17 @@ mod tests {
         assert_eq!(p, Preferences::decode(&p.encode()));
         assert_eq!(p.sort, Sort::Cpu);
         assert_eq!(p.priority["code"], Priority::Pin);
+    }
+
+    #[test]
+    fn existing_profiles_keep_shortcut_ownership_and_can_disable_smart_tab() {
+        for enabled in [false, true] {
+            let mut p = Preferences::decode(&format!("AltTab={enabled}"));
+            assert!(p.on(OptionKey::SmartTab));
+            p.toggle(OptionKey::SmartTab);
+            let saved = Preferences::decode(&p.encode());
+            assert!(!saved.on(OptionKey::SmartTab));
+            assert_eq!(saved.on(OptionKey::AltTab), enabled);
+        }
     }
 }

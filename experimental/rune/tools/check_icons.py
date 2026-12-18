@@ -57,7 +57,7 @@ def check_transitions(args, temp):
                                  f"outside icon columns at {box}")
             # Guard against an ignored script or missing images after navigation.
             if i == 8:
-                check(image, 335, 211, (36, 157, 133), "settings toggle", 8)
+                check(image, 335, 202, (36, 157, 133), "smart tab toggle", 8)
             if i == 20:
                 check(image, 199, 182, (240, 35, 193), "app after scrolling down")
             if i == 29:

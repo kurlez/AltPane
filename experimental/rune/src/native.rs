@@ -128,7 +128,7 @@ pub(super) fn hosted_app(frame: HWND, pid: u32) -> Option<u32> {
     window_pid(child).filter(|&n| n != pid)
 }
 
-fn switchable_window(hwnd: HWND, shell: HWND) -> Option<(u32, bool)> {
+pub(super) fn switchable_window(hwnd: HWND, shell: HWND) -> Option<(u32, bool)> {
     if hwnd.is_null() || hwnd == shell || unsafe { IsWindowVisible(hwnd) } == 0 {
         return None;
     }

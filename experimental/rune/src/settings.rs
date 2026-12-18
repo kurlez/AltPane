@@ -19,7 +19,8 @@ impl State {
                 Key::Home | Key::PageUp => 0,
                 Key::End | Key::PageDown => n - 1,
                 Key::Up if i >= COLUMNS => i - COLUMNS,
-                Key::Down if i + COLUMNS < n => i + COLUMNS,
+                // The final row may contain a single full-width option.
+                Key::Down if i / COLUMNS < (n - 1) / COLUMNS => (i + COLUMNS).min(n - 1),
                 Key::Left if !i.is_multiple_of(COLUMNS) => i - 1,
                 Key::Right if i % COLUMNS + 1 < COLUMNS && i + 1 < n => i + 1,
                 _ => i,
@@ -32,7 +33,7 @@ impl State {
 pub fn view(s: &State) -> El {
     let mut body = col().h(356.).w_full().padding(12.).gap(5.);
     for (r, chunk) in Setting::ALL.chunks(COLUMNS).enumerate() {
-        let mut band = row().w_full().h(36.).gap(8.);
+        let mut band = row().w_full().h(32.).gap(8.);
         for (c, &key) in chunk.iter().enumerate() {
             let i = r * COLUMNS + c;
             let focused = i == s.setting_index;

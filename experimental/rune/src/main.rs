@@ -283,6 +283,34 @@ impl State {
         }
     }
 
+    #[cfg(any(windows, test))]
+    fn prefer_alt_tab(&mut self, target: (isize, u32)) {
+        if self.prefs.sort != preferences::Sort::Recent
+            || !self.prefs.on(Setting::SmartTab)
+            || self.scope != Scope::All
+            || !self.search_text().is_empty()
+        {
+            return;
+        }
+        let Some(default) = self.model.selected() else {
+            return;
+        };
+        let priority = |e: &Entry| self.prefs.priority.get(&e.process.to_lowercase()).copied();
+        let tier = priority(default);
+        if tier == Some(preferences::Priority::Rare) {
+            return;
+        }
+        let position = self.model.rows().position(|e| {
+            (e.hwnd, e.pid) == target && e.hwnd != self.previous && priority(e) == tier
+        });
+        if let Some(position) = position
+            && position > self.model.index()
+        {
+            self.model.promote(position);
+            self.update_list();
+        }
+    }
+
     fn organize(&mut self) {
         let rows = self.prefs.ordered(&self.original, &self.report);
         self.shortcuts = self.prefs.frequent(&self.original, &self.report.minutes);

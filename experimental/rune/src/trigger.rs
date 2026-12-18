@@ -16,7 +16,7 @@ use windows_sys::Win32::{
 
 #[derive(Clone, Copy, Debug)]
 pub enum Event {
-    Cycle { reverse: bool },
+    Cycle { reverse: bool, alt: bool },
     Release,
     Jump(dialog::Target),
     Apps,
@@ -93,7 +93,13 @@ impl Gesture {
         }
         self.owns_tab = true;
         let first = self.held.replace(modifier) != Some(modifier);
-        Some((Event::Cycle { reverse: m.shift }, first))
+        Some((
+            Event::Cycle {
+                reverse: m.shift,
+                alt: m.alt,
+            },
+            first,
+        ))
     }
 
     fn release(&mut self, modifier: Held) -> Option<Event> {
@@ -419,12 +425,24 @@ mod tests {
         };
         assert!(matches!(
             g.tab(m),
-            Some((Event::Cycle { reverse: false }, true))
+            Some((
+                Event::Cycle {
+                    reverse: false,
+                    alt: true
+                },
+                true
+            ))
         ));
         m.shift = true;
         assert!(matches!(
             g.tab(m),
-            Some((Event::Cycle { reverse: true }, false))
+            Some((
+                Event::Cycle {
+                    reverse: true,
+                    alt: true
+                },
+                false
+            ))
         ));
         assert!(g.release(Held::Win).is_none());
         assert!(matches!(g.release(Held::Alt), Some(Event::Release)));
@@ -481,7 +499,13 @@ mod tests {
         };
         assert!(matches!(
             g.tab(win),
-            Some((Event::Cycle { reverse: true }, true))
+            Some((
+                Event::Cycle {
+                    reverse: true,
+                    alt: false
+                },
+                true
+            ))
         ));
         assert!(g.release(Held::Win).is_none());
         g.owns_tab = false;

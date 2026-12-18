@@ -96,12 +96,17 @@ impl State {
                 on(Setting::Classic),
                 on(Setting::Jump),
                 on(Setting::WinAlone) && on(Setting::Apps),
-            )
+            )?;
+        self.desktop
+            .sampler
+            .track_switches(on(Setting::AltTab) && on(Setting::SmartTab));
+        Ok(())
     }
 
     pub fn apply_option(&mut self, key: Setting) -> Result<(), &'static str> {
         match key {
             Setting::AltTab
+            | Setting::SmartTab
             | Setting::WinTab
             | Setting::Classic
             | Setting::WinAlone
@@ -330,7 +335,7 @@ impl State {
             return;
         }
         match event {
-            Event::Cycle { reverse } => {
+            Event::Cycle { reverse, alt } => {
                 if self.desktop.active {
                     if self.page != Page::List {
                         self.escape(tx);
@@ -339,9 +344,18 @@ impl State {
                 } else if self.prefs.on(Setting::Drag) && drag::dragging() {
                     self.show_drag();
                 } else {
+                    let at = Instant::now();
                     self.show(Scope::All, tx);
                     if reverse {
                         self.select(self.count().saturating_sub(1));
+                    } else if alt
+                        && let Some(current) =
+                            self.original.iter().find(|e| e.hwnd == self.previous)
+                        && let Some(target) = self.desktop.sampler.alt_tab_target(current, at)
+                    {
+                        // Only the opening chord can change the order. Held
+                        // repeats always step through this same snapshot.
+                        self.prefer_alt_tab(target);
                     }
                 }
                 self.desktop.held = self.desktop.dragging.is_none() && self.scope != Scope::Jump;
