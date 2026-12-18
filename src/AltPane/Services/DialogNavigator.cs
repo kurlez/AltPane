@@ -13,13 +13,7 @@ internal static class DialogEdit
     public static string Read(nint dialog)
     {
         var edit = Find(dialog);
-        if (edit == 0) return "";
-        var length = (int)FileDialogNative.SendMessage(edit, FileDialogNative.WmGetTextLength, 0, 0);
-        if (length <= 0) return "";
-        if (length > 4096) length = 4096;
-        var buffer = new System.Text.StringBuilder(length + 1);
-        FileDialogNative.SendMessage(edit, FileDialogNative.WmGetText, length + 1, buffer);
-        return buffer.ToString();
+        return edit == 0 ? "" : FileDialogNative.GetText(edit);
     }
 
     public static void Write(nint dialog, string? text)
@@ -31,11 +25,11 @@ internal static class DialogEdit
             return;
         }
         var value = text ?? "";
-        FileDialogNative.SendMessage(dialog, FileDialogNative.CdmSetControlText, FileDialogClassifier.FileNameControlId, value);
-        FileDialogNative.SendMessage(edit, FileDialogNative.WmSetText, 0, value);
+        // CDM_SETCONTROLTEXT would pass a pointer owned by AltPane to the other process.
+        FileDialogNative.SetText(edit, value);
         var parent = FileDialogNative.GetParent(edit);
         if (parent != 0 && parent != dialog && parent != edit)
-            FileDialogNative.SendMessage(parent, FileDialogNative.WmSetText, 0, value);
+            FileDialogNative.SetText(parent, value);
         if (parent != 0 && parent != edit)
         {
             var editId = FileDialogNative.GetDlgCtrlID(edit);
@@ -47,20 +41,21 @@ internal static class DialogEdit
         FileDialogNative.SendMessage(dialog, FileDialogNative.WmCommand, (FileDialogNative.CbnEditChange << 16) | (comboId & 0xFFFF), combo);
     }
 
-    public static void Submit(nint dialog)
+    public static bool TrySubmit(nint dialog, string expected)
     {
-        // Enter in the filename box navigates when the text is a folder (trailing
-        // slash) and would otherwise dismiss the dialog. Do not press OK when the
-        // edit is missing, or the dialog can close on the old name.
         var edit = Find(dialog);
-        if (edit == 0) return;
+        if (edit == 0) return false;
         FileDialogNative.SendMessage(dialog, FileDialogNative.WmNextDlgCtl, edit, 1);
         var packed = FileDialogNative.SendMessage(dialog, FileDialogNative.DmGetDefId, 0, 0).ToInt64();
         var id = (int)(packed & 0xFFFF);
         var hasDefault = ((packed >> 16) & 0xFFFF) == FileDialogNative.DcHasDefId;
         if (!hasDefault || id == 0) id = 1;
         var button = FileDialogNative.GetDlgItem(dialog, id);
+        // Moving focus can replace the text. Verify the final edit immediately
+        // before sending the command that could otherwise close a Save dialog.
+        if (!DialogNavigation.CanSubmit(expected, FileDialogNative.GetText(edit))) return false;
         FileDialogNative.SendMessage(dialog, FileDialogNative.WmCommand, id, button);
+        return true;
     }
 
     static nint Find(nint dialog)
@@ -129,8 +124,7 @@ internal static class DialogAddress
             else
             {
                 var hwndOnly = target.Current.NativeWindowHandle;
-                if (hwndOnly == 0) return false;
-                FileDialogNative.SendMessage(hwndOnly, FileDialogNative.WmSetText, 0, folder);
+                if (hwndOnly == 0 || !FileDialogNative.SetText(hwndOnly, folder)) return false;
             }
             var hwnd = target.Current.NativeWindowHandle;
             if (hwnd != 0)
@@ -157,12 +151,14 @@ internal static class DialogAddress
             var node = queue.Dequeue();
             seen++;
             if (IsAddress(node)) return node;
+            if (seen + queue.Count >= budget) continue;
             AutomationElement? child = null;
             try { child = TreeWalker.ControlViewWalker.GetFirstChild(node); }
             catch { child = null; }
-            while (child is not null && seen < budget)
+            while (child is not null)
             {
                 queue.Enqueue(child);
+                if (seen + queue.Count >= budget) break;
                 try { child = TreeWalker.ControlViewWalker.GetNextSibling(child); }
                 catch { break; }
             }
@@ -195,6 +191,7 @@ internal sealed class LiveDialogSurface : IDialogSurface
 {
     readonly nint _dialog;
     string _location;
+    string _writtenName = "";
 
     public LiveDialogSurface(nint dialog)
     {
@@ -209,7 +206,11 @@ internal sealed class LiveDialogSurface : IDialogSurface
     public string FileName
     {
         get => DialogEdit.Read(_dialog);
-        set => DialogEdit.Write(_dialog, value);
+        set
+        {
+            DialogEdit.Write(_dialog, value);
+            _writtenName = value;
+        }
     }
 
     public string CurrentLocation => _location;
@@ -221,21 +222,24 @@ internal sealed class LiveDialogSurface : IDialogSurface
 
     public void SubmitFileName()
     {
-        var submitted = DialogEdit.Read(_dialog).Trim();
-        if (submitted.Length < 3 || !(submitted.EndsWith('\\') || submitted.EndsWith('/')))
+        var submitted = _writtenName;
+        if (!DialogEdit.TrySubmit(_dialog, submitted))
         {
             LastDetail = "edit-rejected";
-            AppLog.Info($"file dialog filename edit rejected on 0x{_dialog:X} read=\"{TrimLog(submitted)}\"");
+            AppLog.Info($"file dialog filename edit rejected on 0x{_dialog:X}.");
             return;
         }
-        DialogEdit.Submit(_dialog);
         var edit = DialogEdit.Read(_dialog);
-        var address = DialogAddress.Read(_dialog);
-        if (FolderPath.Landed(_location, address, submitted) || FolderPath.Same(address, submitted) || Cleared(edit))
+        if (Cleared(edit))
         {
-            _location = FolderPath.Same(address, submitted) || FolderPath.Landed(_location, address, submitted)
-                ? (string.IsNullOrWhiteSpace(address) ? submitted : address)
-                : FolderPath.Normalize(submitted);
+            _location = FolderPath.Normalize(submitted);
+            LastDetail = "ok";
+            return;
+        }
+        var address = DialogAddress.Read(_dialog);
+        if (FolderPath.Landed(_location, address, submitted))
+        {
+            _location = address;
             LastDetail = "ok";
             return;
         }

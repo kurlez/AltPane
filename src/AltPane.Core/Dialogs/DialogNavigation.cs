@@ -59,6 +59,10 @@ public static class DialogNavigation
         return normal.EndsWith('\\') ? normal : normal + "\\";
     }
 
+    public static bool CanSubmit(string expected, string? readBack) =>
+        expected.Length >= 3 && expected.EndsWith('\\') && !expected.Contains('\0') &&
+        FolderPath.IsAbsolute(expected) && string.Equals(expected, readBack, StringComparison.Ordinal);
+
     public static string FileNameToRestore(string? previous, bool saveDialog)
     {
         if (!saveDialog || string.IsNullOrWhiteSpace(previous)) return "";
@@ -118,17 +122,29 @@ public static class DialogNavigation
         }
 
         var target = FolderPath.Normalize(folder);
-        var previous = surface.FileName ?? "";
         if (!FolderPath.IsAbsolute(target))
             return Failed(steps, "not-absolute", Report);
         if (exists is not null && !exists(target))
             return Failed(steps, "not-found", Report);
 
+        var previous = surface.FileName ?? "";
         surface.PrepareForJump();
         var before = surface.CurrentLocation ?? "";
         foreach (var method in Plan(surface.Kind))
         {
-            var ok = Try(surface, method, target, before);
+            bool ok;
+            try
+            {
+                ok = Try(surface, method, target, before);
+            }
+            catch
+            {
+                // A timed-out command may still be executing. Only attempt to
+                // restore the original name, never retry or navigate again.
+                try { surface.FileName = previous; }
+                catch { /* Keep the original failure. */ }
+                throw;
+            }
             var detail = ok ? "ok" : DetailOf(surface);
             Report(method.ToString(), ok, detail);
             if (!ok) continue;
