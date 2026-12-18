@@ -139,7 +139,7 @@ fn settings_return_to_search_without_stealing_shortcuts_by_default() {
 fn apps_and_files_reject_stale_results_and_preserve_identity() {
     let mut ui = start();
     click(&mut ui, "apps");
-    assert_eq!(ui.state.count(), 4);
+    assert_eq!(ui.state.count(), 6);
     press(&mut ui, Key::Text("jsq".into()));
     assert_eq!(ui.state.items[0].title, "计算器");
     let id = ui.state.revision;
@@ -372,4 +372,181 @@ fn bluetooth_search_connection_and_confirmation_are_separate_from_main_search() 
     let device = ui.state.bt.row(ui.state.bt.index).unwrap();
     assert_eq!(device.id, selected);
     assert!(device.connected);
+}
+
+fn search_projects() -> Runtime<State> {
+    let mut ui = start();
+    click(&mut ui, "files");
+    press(&mut ui, Key::Text("项目".into()));
+    assert_eq!(ui.state.count(), 2);
+    ui
+}
+
+#[test]
+fn file_click_selects_and_only_double_click_or_enter_opens() {
+    let mut ui = search_projects();
+    let file = ui.state.items[1].clone();
+    let key = view::result_key(ui.state.revision, &file);
+    click(&mut ui, &key);
+    assert_eq!(ui.state.model.index(), 1);
+    assert_eq!(ui.state.opened, None);
+    click(&mut ui, &key);
+    assert_eq!(ui.state.opened, Some((file.clone(), false)));
+
+    let mut ui = search_projects();
+    modified(&mut ui, Key::Command('2'), true, false);
+    assert_eq!(ui.state.model.index(), 1);
+    assert_eq!(ui.state.opened, None);
+    press(&mut ui, Key::Enter);
+    assert_eq!(ui.state.opened, Some((file, false)));
+}
+
+#[test]
+fn menu_keys_stay_on_one_file_and_execute_the_highlight() {
+    use files::Command::*;
+    let mut ui = search_projects();
+    press(&mut ui, Key::Down);
+    let target = ui.state.selected();
+    for (i, command) in [Copy, Cut, Path, CopyTo, MoveTo].into_iter().enumerate() {
+        modified(&mut ui, Key::Function(10), false, true);
+        assert!(ui.state.valid_menu());
+        assert!(ui.find("query").is_none());
+        for _ in 0..=i {
+            press(&mut ui, Key::Down);
+        }
+        assert_eq!(ui.state.actions.cursor, i + 1);
+        press(&mut ui, Key::Enter);
+        assert_eq!(ui.state.file_feedback, Some(command.feedback()));
+        assert_eq!(ui.state.page, Page::List);
+        assert_eq!(ui.state.selected(), target);
+        assert_eq!(ui.state.opened, None);
+    }
+    press(&mut ui, Key::ContextMenu);
+    press(&mut ui, Key::End);
+    press(&mut ui, Key::Tab);
+    assert_eq!(ui.state.actions.cursor, 0);
+    modified(&mut ui, Key::Tab, false, true);
+    press(&mut ui, Key::Up);
+    assert_eq!(ui.state.actions.cursor, 5);
+    press(&mut ui, Key::Text("other".into()));
+    modified(&mut ui, Key::Command('1'), true, false);
+    assert_eq!(ui.state.selected(), target);
+    assert_eq!(ui.state.query.text, "项目");
+    assert_eq!(ui.state.opened, None);
+    press(&mut ui, Key::Left);
+    assert_eq!(ui.state.page, Page::List);
+    assert_eq!(ui.state.selected(), target);
+    press(&mut ui, Key::Right);
+    press(&mut ui, Key::End);
+    press(&mut ui, Key::Enter);
+    assert_eq!(ui.state.opened, Some((ui.state.items[1].clone(), true)));
+}
+
+#[test]
+fn stale_menu_never_acts_on_a_replacement_and_escape_keeps_the_query() {
+    let mut ui = search_projects();
+    click(&mut ui, "more");
+    press(&mut ui, Key::Down);
+    let mut rows = ui.state.items.clone();
+    rows.reverse();
+    assert!(ui.state.receive(ui.state.revision, rows.clone(), true));
+    assert!(ui.state.valid_menu());
+    rows.pop();
+    assert!(ui.state.receive(ui.state.revision, rows, true));
+    assert!(!ui.state.valid_menu());
+    press(&mut ui, Key::Enter);
+    assert_eq!(ui.state.opened, None);
+    assert_eq!(ui.state.file_feedback, None);
+    press(&mut ui, Key::Escape);
+    assert_eq!(ui.state.query.text, "项目");
+    assert_eq!(ui.state.page, Page::List);
+}
+
+#[test]
+fn tab_switches_scopes_and_menu_arrows_only_move_menu_focus() {
+    let mut ui = start();
+    let selected = ui.state.selected();
+    press(&mut ui, Key::Right);
+    press(&mut ui, Key::Right);
+    assert_eq!(ui.state.actions.cursor, menu::COLUMN);
+    press(&mut ui, Key::Left);
+    press(&mut ui, Key::End);
+    press(&mut ui, Key::Enter);
+    assert!(ui.state.confirm.is_some());
+    press(&mut ui, Key::Enter);
+    assert!(ui.state.confirm.is_some());
+    press(&mut ui, Key::Up);
+    assert_eq!(ui.state.confirm, None);
+    press(&mut ui, Key::Escape);
+    assert_eq!(ui.state.selected(), selected);
+    modified(&mut ui, Key::Command('s'), true, false);
+    assert_eq!(ui.state.prefs.sort, preferences::Sort::Focus);
+    ui.state.prefs.toggle(Setting::Apps);
+    for expected in [Scope::Folders, Scope::Files, Scope::All] {
+        modified(&mut ui, Key::Tab, true, false);
+        assert_eq!(ui.state.scope, expected);
+    }
+    modified(&mut ui, Key::Tab, true, true);
+    assert_eq!(ui.state.scope, Scope::Files);
+}
+
+fn compose(ui: &mut Runtime<State>, text: &str) {
+    ui.ime(rune::Ime::Preedit(
+        text.to_owned(),
+        Some((text.len(), text.len())),
+        vec![],
+    ));
+    ui.frame(1. / 60.);
+}
+
+#[test]
+fn marked_pinyin_filters_before_commit_without_executing_or_rewriting_the_edit() {
+    let mut ui = start();
+    compose(&mut ui, "xia'zai");
+    assert_eq!(ui.state.query.text, "");
+    assert_eq!(ui.state.search_text(), "xiazai");
+    assert_eq!(ui.state.window_count(), 1);
+    assert_eq!(ui.state.model.selected().unwrap().title, "下载");
+    let id = ui.state.revision;
+    compose(&mut ui, "xia'zai");
+    assert_eq!(ui.state.revision, id);
+    press(&mut ui, Key::Enter);
+    assert_eq!(ui.state.selection, None);
+    compose(&mut ui, "");
+    assert_eq!(ui.state.window_count(), 8);
+    assert_eq!(ui.state.search_text(), "");
+    click(&mut ui, "apps");
+    for marked in ["fei", "fei’shu", "飞shu", "飞书"] {
+        compose(&mut ui, marked);
+        assert_eq!(ui.state.count(), 1, "{marked}");
+        assert_eq!(ui.state.items[0].title, "飞书");
+    }
+    ui.ime(rune::Ime::Commit("飞书".into()));
+    ui.frame(1. / 60.);
+    assert_eq!(ui.state.query.text, "飞书");
+    assert_eq!(ui.state.search_text(), "飞书");
+    assert!(ui.state.preedit.is_none());
+    assert_eq!(ui.state.opened, None);
+}
+
+#[test]
+fn composition_replaces_only_the_selection_and_cancellation_undoes_the_preview() {
+    let mut ui = search_projects();
+    modified(&mut ui, Key::Command('a'), true, false);
+    compose(&mut ui, "yuan'xing");
+    assert_eq!(ui.state.query.text, "项目");
+    assert_eq!(ui.state.count(), 1);
+    assert_eq!(ui.state.items[0].title, "项目原型.png");
+    let old = ui.state.revision;
+    let late = ui.state.items.clone();
+    compose(&mut ui, "");
+    assert!(!ui.state.receive(old, late, true));
+    assert_eq!(ui.state.count(), 2);
+    assert_eq!(ui.state.query.text, "项目");
+    click(&mut ui, "bluetooth");
+    compose(&mut ui, "yin'xiang");
+    assert_eq!(ui.state.bt.count(), 1);
+    assert_eq!(ui.state.bt.row(0).unwrap().name, "客厅音箱");
+    compose(&mut ui, "");
+    assert_eq!(ui.state.bt.count(), 5);
 }

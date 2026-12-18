@@ -2,6 +2,7 @@
 //! folder queries use stock icons without ever probing a result's path.
 
 mod link;
+mod packaged;
 mod probe;
 pub(crate) use probe::{Probe, helper};
 
@@ -49,7 +50,7 @@ fn category(item: &Item) -> SHSTOCKICONID {
     }
 }
 
-fn icon(id: SHSTOCKICONID) -> Option<Pixels> {
+fn stock_icon(id: SHSTOCKICONID) -> Option<Vec<u8>> {
     let mut info = SHSTOCKICONINFO {
         cbSize: size_of::<SHSTOCKICONINFO>() as u32,
         ..Default::default()
@@ -63,7 +64,7 @@ fn icon(id: SHSTOCKICONID) -> Option<Pixels> {
         }
         let bytes = crate::icons::native::render(info.hIcon);
         DestroyIcon(info.hIcon);
-        bytes.map(|data| Pixels::from_rgba(32, 32, data))
+        bytes
     }
 }
 
@@ -180,7 +181,9 @@ impl Loader {
                                 None => missing.push(path),
                             }
                         } else if com
-                            && let Some(image) = stock.entry(id).or_insert_with(|| icon(id))
+                            && let Some(image) = stock.entry(id).or_insert_with(|| {
+                                stock_icon(id).map(|data| Pixels::from_rgba(32, 32, data))
+                            })
                         {
                             icons.insert(path, image.clone());
                         }
@@ -191,9 +194,9 @@ impl Loader {
                         if queue.lock().unwrap().generation != last {
                             break;
                         }
-                        let image = probe
-                            .app_icon(&path)
-                            .map(|data| Pixels::from_rgba(32, 32, data));
+                        let image = probe.app_icon(&path).map(|data| {
+                            Pixels::from_rgba(32, 32, crate::icons::native::for_panel(data))
+                        });
                         apps.store(path.clone(), image.clone(), Instant::now());
                         if let Some(image) = image {
                             icons.insert(path, image);

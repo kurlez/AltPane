@@ -1,3 +1,4 @@
+mod actions;
 mod devices;
 mod symbols;
 use crate::files::Command;
@@ -5,19 +6,19 @@ use crate::preferences::Priority;
 use crate::*;
 use rune::{Color, Cx, El, SurfaceFit, TextStyle, Tx, col, el, row, spacer, text, text_input};
 
-fn ink() -> Color {
+pub(crate) fn ink() -> Color {
     Color::srgb(0xf1f5fc)
 }
 fn muted() -> Color {
     Color::srgb(0xa0adc1)
 }
-fn accent() -> Color {
+pub(crate) fn accent() -> Color {
     Color::srgb(0x70dfc3)
 }
 fn rule() -> El {
     el().h(1.0).w_full().fill(Color::srgb(0x303948))
 }
-fn small(label: impl Into<String>) -> El {
+pub(crate) fn small(label: impl Into<String>) -> El {
     text(label.into())
         .font(TextStyle::new(12.0, 480.0))
         .color(muted())
@@ -115,9 +116,12 @@ fn image(s: &State, e: &Entry) -> El {
                     .fill(Color::srgb(0xffcd65)),
             );
     }
-    symbols::app(&e.process, 32.)
+    symbols::window(e, 32.)
 }
 fn tile(name: &str) -> El {
+    initial(name, 32.)
+}
+fn initial(name: &str, size: f32) -> El {
     let colors = [0x357bd9, 0x7054be, 0x168374, 0x976135, 0x485fc0, 0x336482];
     let slot = name
         .bytes()
@@ -128,13 +132,13 @@ fn tile(name: &str) -> El {
         .unwrap_or('?')
         .to_uppercase()
         .to_string();
-    el().size(32.0, 32.0)
-        .radius(8.0)
+    el().size(size, size)
+        .radius(size * 0.23)
         .center()
         .fill(Color::srgb(colors[slot]))
         .child(
             text(letter)
-                .font(TextStyle::new(17.0, 650.0))
+                .font(TextStyle::new(size * 0.53, 650.0))
                 .color(Color::WHITE),
         )
 }
@@ -176,9 +180,7 @@ fn toolbar(s: &State) -> El {
         ("应用", "apps", Scope::Apps),
         ("文件", "files", Scope::Files),
     ] {
-        if (scope == Scope::Apps && !s.prefs.on(Setting::Apps))
-            || (scope == Scope::Files && !s.prefs.on(Setting::Files))
-        {
+        if !s.scope_enabled(scope) {
             continue;
         }
         tabs = tabs.child(button(label, s.scope == scope).key(key).on_press(
@@ -303,6 +305,14 @@ fn content(s: &State, pick: &Pick) -> (El, String, String, String) {
         ),
     }
 }
+// Double-clicks are matched by element path. An index can be reused by a
+// different file as the live results arrive, so use the actual file identity.
+pub(crate) fn result_key(revision: u64, item: &Item) -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    item.path.hash(&mut h);
+    format!("result-{revision}-{:x}", h.finish())
+}
 fn item(s: &State, i: usize, pick: Pick) -> El {
     let selected = i == s.model.index();
     let (icon, title, subtitle, badge) = content(s, &pick);
@@ -324,7 +334,7 @@ fn item(s: &State, i: usize, pick: Pick) -> El {
     let key = match &pick {
         Pick::Window(e) => format!("window-{}-{}", e.hwnd, e.pid),
         Pick::Pair(a, b) => format!("pair-{}-{}", a.hwnd, b.hwnd),
-        Pick::Item(_) => format!("result-{}-{i}", s.revision),
+        Pick::Item(item) => result_key(s.revision, item),
     };
     let mut result = row()
         .key(key)
@@ -435,21 +445,40 @@ fn item(s: &State, i: usize, pick: Pick) -> El {
             result = result.child(el().w(25.));
         }
     }
-    result
-        .on_hover(move |s: &mut State| {
-            if s.prefs.on(Setting::Hover)
-                && s.last_key.elapsed().as_millis() > 600
-                && i != s.model.index()
-                && s.page == Page::List
-            {
-                s.hover(i);
-            }
-        })
-        .on_press(move |s: &mut State, tx: &mut Tx| {
+    let result = result.on_hover(move |s: &mut State| {
+        if s.prefs.on(Setting::Hover)
+            && s.last_key.elapsed().as_millis() > 600
+            && i != s.model.index()
+            && s.page == Page::List
+        {
+            s.hover(i);
+        }
+    });
+    if pick.file_result() && s.scope != Scope::Jump {
+        let target = pick.clone();
+        result
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                if s.page == Page::List
+                    && let Some(i) = s.find(&target)
+                {
+                    let first = s.visible().start;
+                    s.select(i);
+                    s.hover_first = Some(first);
+                    tx.focus_when_shown("query", false);
+                }
+            })
+            .on_double_press(move |s: &mut State, tx: &mut Tx| {
+                if s.page == Page::List && s.selected().as_ref() == Some(&pick) {
+                    s.activate(pick.clone(), false, false, false, tx);
+                }
+            })
+    } else {
+        result.on_press(move |s: &mut State, tx: &mut Tx| {
             if s.find(&pick).is_some() {
                 s.activate(pick.clone(), tx.mods().shift, false, false, tx);
             }
         })
+    }
 }
 
 fn sidebar(s: &State) -> El {
@@ -488,7 +517,7 @@ fn sidebar(s: &State) -> El {
                 .key(format!("quick-{i}"))
                 .hover_fill(Color::srgb(0x263346))
                 .child(s.icons.get(&(entry.hwnd, entry.pid)).map_or_else(
-                    || symbols::app(&entry.process, 18.),
+                    || symbols::window(&entry, 18.),
                     |pixels| el().size(18., 18.).pixels_fit(pixels, SurfaceFit::Fit),
                 ))
                 .child(caption)
@@ -520,11 +549,11 @@ fn results(s: &State) -> El {
     if s.count() == 0 {
         let label = if s.pending {
             "正在搜索…"
-        } else if s.scope == Scope::Files && s.query.text.is_empty() {
+        } else if s.scope == Scope::Files && s.search_text().is_empty() {
             "输入文件名开始搜索"
-        } else if s.scope == Scope::Jump && s.query.text.is_empty() {
+        } else if s.scope == Scope::Jump && s.search_text().is_empty() {
             "输入目录名或完整路径"
-        } else if s.scope == Scope::Folders && s.query.text.is_empty() {
+        } else if s.scope == Scope::Folders && s.search_text().is_empty() {
             "没有打开的文件夹窗口"
         } else {
             "没有匹配的结果"
@@ -566,164 +595,6 @@ pub fn drag_row(s: &State, x: f32, y: f32) -> Option<usize> {
     s.visible().nth(((y - 115.) / 56.) as usize)
 }
 
-fn settings(s: &State) -> El {
-    let mut body = col().h(356.).w_full().padding(12.).gap(5.);
-    for chunk in Setting::ALL.chunks(2) {
-        let mut band = row().w_full().h(36.).gap(8.);
-        for &key in chunk {
-            let on = s.prefs.on(key);
-            let toggle = row()
-                .size(34., 19.)
-                .radius(10.)
-                .center_y()
-                .fill(if on {
-                    Color::srgb(0x249d85)
-                } else {
-                    Color::srgb(0x435067)
-                })
-                .child(
-                    el().pin(Some(if on { 17. } else { 2. }), Some(2.), None, None)
-                        .size(15., 15.)
-                        .radius(8.)
-                        .fill(Color::WHITE),
-                );
-            band = band.child(
-                row()
-                    .w(0.)
-                    .grow(1.)
-                    .h_full()
-                    .px(12.)
-                    .center_y()
-                    .radius(6.)
-                    .fill(Color::srgb(0x212a39))
-                    .hover_fill(Color::srgb(0x29384b))
-                    .key(format!("option-{key:?}"))
-                    .label(key.label())
-                    .child(small(key.label()).color(ink()))
-                    .child(spacer())
-                    .child(toggle)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.toggle(key, tx)),
-            );
-        }
-        body = body.child(band);
-    }
-    body
-}
-
-fn action_button(label: &str, key: &str) -> El {
-    row()
-        .w_full()
-        .h(36.)
-        .center_y()
-        .px(12.)
-        .radius(6.)
-        .fill(Color::srgb(0x222c3c))
-        .hover_fill(Color::srgb(0x2a394e))
-        .child(small(label.to_string()).color(ink()))
-        .child(spacer())
-        .child(small(key.to_owned()))
-}
-fn actions(s: &State) -> El {
-    let mut body = col().h(356.).w_full().padding(14.).gap(6.);
-    let Some(pick) = s.selected() else {
-        return body.child(small("目标窗口已关闭"));
-    };
-    let (_, title, _, _) = content(s, &pick);
-    body = body.child(
-        row()
-            .h(35.)
-            .center_y()
-            .gap(12.)
-            .child(button("‹  返回", false).on_press(State::escape))
-            .child(
-                text(title)
-                    .w(0.)
-                    .grow(1.)
-                    .font(TextStyle::new(15., 580.))
-                    .color(ink())
-                    .truncate_fade(),
-            ),
-    );
-    if matches!(pick, Pick::Window(_)) {
-        let mut left = col().w(0.).grow(1.).gap(5.);
-        for (action, label, key) in [
-            (Action::Minimize, "最小化", "Ctrl+M"),
-            (Action::Maximize, "最大化", "Ctrl+Shift+M"),
-            (Action::Restore, "还原", "Ctrl+R"),
-            (Action::Move, "移至此屏", ""),
-            (Action::Close, "关闭窗口", "Del"),
-            (
-                Action::EndTask,
-                if s.confirm.is_some() {
-                    "确认结束进程"
-                } else {
-                    "结束进程"
-                },
-                if s.confirm.is_some() {
-                    "Ctrl+Enter"
-                } else {
-                    "Shift+Del"
-                },
-            ),
-        ] {
-            left = left.child(
-                action_button(label, key)
-                    .key(format!("action-{action:?}"))
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.action(action, tx)),
-            );
-        }
-        let mut right = col().w(0.).grow(1.).gap(5.);
-        for (priority, label, key) in [
-            (Some(Priority::Pin), "固定应用", "Ctrl+Shift+P"),
-            (Some(Priority::Rare), "设为不常用", "Ctrl+Shift+B"),
-            (None, "恢复默认排序", "Ctrl+Shift+U"),
-        ] {
-            right = right.child(
-                action_button(label, key)
-                    .on_press(move |s: &mut State, tx: &mut Tx| s.priority(priority, tx)),
-            );
-        }
-        right = right.child(action_button("切换但不移动", "Shift+Enter").on_press(
-            move |s: &mut State, tx: &mut Tx| s.activate(pick.clone(), true, false, false, tx),
-        ));
-        body = body.child(row().w_full().gap(10.).child(left).child(right));
-    } else {
-        body = body.child(action_button("打开", "Enter").on_press(State::submit));
-        if let Pick::Item(item) = &pick {
-            if item.kind == Kind::App {
-                let app = pick.clone();
-                body = body.child(
-                    action_button("以管理员身份运行", "Ctrl+Shift+Enter").on_press(
-                        move |s: &mut State, tx: &mut Tx| {
-                            s.activate(app.clone(), false, true, false, tx)
-                        },
-                    ),
-                );
-            } else {
-                for command in [
-                    Command::Copy,
-                    Command::Cut,
-                    Command::Path,
-                    Command::CopyTo,
-                    Command::MoveTo,
-                ] {
-                    let target = item.clone();
-                    body = body.child(
-                        action_button(command.label(), command.shortcut())
-                            .key(format!("file-{command:?}"))
-                            .on_press(move |s: &mut State, tx: &mut Tx| {
-                                s.do_file(&target, command, tx)
-                            }),
-                    );
-                }
-            }
-            body = body.child(action_button("在资源管理器中显示", "").on_press(
-                move |s: &mut State, tx: &mut Tx| s.activate(pick.clone(), false, false, true, tx),
-            ));
-        }
-    }
-    body
-}
 fn footer(s: &State) -> El {
     let mark = row()
         .gap(2.)
@@ -744,12 +615,38 @@ fn footer(s: &State) -> El {
             .child(spacer())
             .child(small(message).color(Color::srgb(0xffcb83)));
     }
+    if s.page == Page::Actions {
+        return foot
+            .child(spacer())
+            .child(cap("↑ ↓"))
+            .child(small("选择操作"))
+            .child(cap("Tab"))
+            .child(small("下一项"))
+            .child(cap("Enter"))
+            .child(small("执行"))
+            .child(cap("Esc"))
+            .child(small("返回"));
+    }
     if s.page == Page::Settings {
-        return foot.child(spacer()).child(small("更改后自动保存")).child(
-            button("完成", true)
-                .key("done")
-                .on_press(State::show_settings),
-        );
+        return foot
+            .child(spacer())
+            .child(cap("方向键 / Tab"))
+            .child(small("选择"))
+            .child(cap("空格 / Enter"))
+            .child(small("切换并保存"))
+            .child(
+                button("完成", true)
+                    .key("done")
+                    .on_press(State::show_settings),
+            );
+    }
+    #[cfg(windows)]
+    if s.desktop.paused {
+        return foot
+            .child(spacer())
+            .child(small("已暂停接管系统快捷键"))
+            .child(cap("Ctrl+Shift+H"))
+            .child(small("恢复"));
     }
     if let Some(msg) = s.file_feedback {
         return foot.child(spacer()).child(small(msg).color(accent()));
@@ -787,15 +684,15 @@ fn footer(s: &State) -> El {
         }))
     ) {
         return foot
+            .child(cap("Enter"))
+            .child(small("打开"))
             .child(cap("Ctrl+C"))
             .child(small("复制"))
-            .child(cap("Ctrl+X"))
-            .child(small("剪切"))
             .child(cap("→"))
             .child(small("操作"));
     }
-    foot.child(cap("Ctrl+E"))
-        .child(small("文件夹"))
+    foot.child(cap("Ctrl+Tab"))
+        .child(small("分类"))
         .child(cap("↑ ↓"))
         .child(small("选择"))
         .child(cap("Enter"))
@@ -807,6 +704,9 @@ fn footer(s: &State) -> El {
 pub fn panel(s: &State, _: &mut Cx<State>) -> El {
     if s.page == Page::Bluetooth {
         return devices::view(s);
+    }
+    if s.page == Page::Actions {
+        return actions::view(s);
     }
     let header = if s.page == Page::Settings {
         row()
@@ -822,13 +722,14 @@ pub fn panel(s: &State, _: &mut Cx<State>) -> El {
     };
     let tabs = if s.page == Page::Settings {
         row().w_full().px(22.).h(40.).center_y().child(small(
-            "接管系统快捷键前，请先退出 WPF 版。可在托盘菜单暂停接管。",
+            "接管系统快捷键前，请先退出 WPF 版。Ctrl+Shift+H 可暂停或恢复接管。",
         ))
     } else {
         toolbar(s)
     };
     col()
         .key("panel")
+        .on_key_preview(|s: &mut State, ev, tx| s.page == Page::Settings && s.key(ev, tx))
         .w_full()
         .h_full()
         .fill(Color::srgb(0x191f2c))
@@ -839,9 +740,8 @@ pub fn panel(s: &State, _: &mut Cx<State>) -> El {
         .child(rule())
         .child(match s.page {
             Page::List => results(s).key("list"),
-            Page::Settings => settings(s).key("settings-page"),
-            Page::Actions => actions(s).key("actions-page"),
-            Page::Bluetooth => unreachable!(),
+            Page::Settings => settings::view(s).key("settings-page"),
+            Page::Actions | Page::Bluetooth => unreachable!(),
         })
         .child(rule())
         .child(footer(s))

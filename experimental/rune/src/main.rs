@@ -7,9 +7,12 @@ mod bluetooth;
 mod catalog;
 mod commands;
 mod files;
+mod ime;
+mod menu;
 mod model;
 mod preferences;
 mod search;
+mod settings;
 mod usage;
 mod view;
 
@@ -93,9 +96,12 @@ struct State {
     items: Vec<Item>,
     recent: Vec<PathBuf>,
     query: TextEdit,
+    preedit: Option<String>,
     prefs: Preferences,
     scope: Scope,
     page: Page,
+    actions: menu::Menu,
+    setting_index: usize,
     bt: bluetooth::Panel,
     file_busy: Option<files::Command>,
     file_feedback: Option<&'static str>,
@@ -116,6 +122,8 @@ struct State {
     hover_first: Option<usize>,
     #[cfg(all(test, not(windows)))]
     selection: Option<isize>,
+    #[cfg(all(test, not(windows)))]
+    opened: Option<(Item, bool)>,
     #[cfg(windows)]
     desktop: shell::Desktop,
 }
@@ -137,9 +145,12 @@ impl State {
             items: vec![],
             recent: vec![],
             query: search_field(),
+            preedit: None,
             prefs,
             scope: Scope::All,
             page: Page::List,
+            actions: Default::default(),
+            setting_index: 0,
             bt: Default::default(),
             file_busy: None,
             file_feedback: None,
@@ -160,6 +171,8 @@ impl State {
             hover_first: None,
             #[cfg(all(test, not(windows)))]
             selection: None,
+            #[cfg(all(test, not(windows)))]
+            opened: None,
             #[cfg(windows)]
             desktop,
         }
@@ -174,7 +187,7 @@ impl State {
     }
     fn pair_count(&self) -> usize {
         if self.scope == Scope::All
-            && self.query.text.is_empty()
+            && self.search_text().is_empty()
             && self.prefs.on(Setting::Pairs)
             && !self.local_only
         {
@@ -291,7 +304,8 @@ impl State {
                 .collect()
         });
         if matches!(self.scope, Scope::All | Scope::Folders) {
-            self.model.filter(&self.query.text);
+            self.model
+                .filter(self.preedit.as_deref().unwrap_or(&self.query.text));
         } else {
             self.model.select(0);
         }
@@ -301,9 +315,9 @@ impl State {
         if self.scope != Scope::Jump {
             return vec![];
         }
-        let q = self.query.text.to_lowercase();
+        let q = self.search_text().to_lowercase();
         let terms: Vec<_> = q.split_whitespace().collect();
-        let path = PathBuf::from(self.query.text.trim().trim_matches('"'));
+        let path = PathBuf::from(self.search_text().trim().trim_matches('"'));
         let typed = path.is_absolute().then(|| search::folder(path));
         let folders = self
             .recent
@@ -339,6 +353,8 @@ impl State {
     }
 
     fn search(&mut self, _: &mut Tx) {
+        self.preedit = ime::preview(&self.query);
+        self.actions = Default::default();
         self.resume_file = None;
         self.file_feedback = None;
         self.last_key = Instant::now();
@@ -351,10 +367,11 @@ impl State {
         self.items = self.jump_rows();
         let req = search::Request {
             scope: self.scope,
-            query: self.query.text.clone(),
+            query: self.search_text().to_owned(),
             apps: self.prefs.on(Setting::Apps),
             files: self.prefs.on(Setting::Files),
-            everything: self.prefs.on(Setting::Everything),
+            // Keep uncommitted composition in-process.
+            everything: self.preedit.is_none() && self.prefs.on(Setting::Everything),
         };
         self.pending = req.wants_apps() || req.files_query().is_some();
         #[cfg(windows)]
@@ -457,6 +474,7 @@ fn app() -> App<State> {
     App::new(AppSpec {
         families: ("Inter, AltPane UI", "ui-monospace"),
         on_key: Some(State::key),
+        poll: Some(State::poll_preedit),
         ..AppSpec::new("AltPane Rune", SIZE, init, view::panel)
     })
 }

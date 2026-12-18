@@ -60,7 +60,7 @@ impl State {
     pub fn file_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let command = match ev.key {
             Key::Command('m') if ev.mods.shift => Command::MoveTo,
-            _ if self.query.anchor != self.query.focus => return false,
+            _ if self.page == Page::List && self.query.anchor != self.query.focus => return false,
             Key::Command('c') if ev.mods.shift => Command::Path,
             Key::Command('c') => Command::Copy,
             Key::Command('x') if !ev.mods.shift => Command::Cut,

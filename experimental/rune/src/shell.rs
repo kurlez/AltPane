@@ -31,7 +31,7 @@ pub struct Desktop {
     jump: Option<dialog::Target>,
     active: bool,
     held: bool,
-    paused: bool,
+    pub paused: bool,
     session: u64,
     folder_probe: Option<Arc<AtomicBool>>,
     navigation: Option<Arc<AtomicBool>>,
@@ -71,6 +71,18 @@ fn mirror(key: String, title: &str) -> SharedWindowSpec<State> {
 }
 
 impl State {
+    pub fn toggle_pause(&mut self) {
+        self.desktop.paused = !self.desktop.paused;
+        self.desktop.held = false;
+        if let Err(msg) = self.configure() {
+            self.desktop.paused = !self.desktop.paused;
+            self.desktop.notice = Some(msg);
+            return;
+        }
+        if let Some(t) = &self.desktop.tray {
+            t.set_menu(menu(self.desktop.paused));
+        }
+    }
     fn configure(&self) -> Result<(), &'static str> {
         let on = |k| !self.desktop.paused && self.prefs.on(k);
         self.desktop
@@ -260,7 +272,7 @@ impl State {
                     s.model.update_paths(paths);
                     if s.scope == Scope::Jump {
                         s.items = search::combine(s.jump_rows(), std::mem::take(&mut s.items));
-                    } else if !s.query.text.is_empty() {
+                    } else if !s.search_text().is_empty() {
                         s.filter();
                     }
                     s.restore_selection(previous);
@@ -283,6 +295,7 @@ impl State {
         self.local_only = false;
         self.scope = scope;
         self.query = search_field();
+        self.preedit = None;
         self.page = Page::List;
         self.items.clear();
         self.load_windows();
@@ -302,6 +315,8 @@ impl State {
     fn summon(&mut self, tx: &mut Tx) {
         if self.desktop.active && self.page == Page::Bluetooth {
             self.toggle_radio(tx);
+        } else if self.desktop.active && self.page != Page::List {
+            self.escape(tx);
         } else if self.desktop.active {
             self.step(1, true);
         } else {
@@ -317,7 +332,7 @@ impl State {
             Event::Cycle { reverse } => {
                 if self.desktop.active {
                     if self.page != Page::List {
-                        self.page = Page::List;
+                        self.escape(tx);
                     }
                     self.step(if reverse { -1 } else { 1 }, true);
                 } else if self.prefs.on(Setting::Drag) && drag::dragging() {
@@ -394,8 +409,10 @@ impl State {
         self.recent.clear();
         self.items.clear();
         self.confirm = None;
+        self.actions = Default::default();
         self.resume_file = None;
         self.query = search_field();
+        self.preedit = None;
         self.scope = Scope::All;
         self.page = Page::List;
     }
@@ -633,16 +650,7 @@ fn make_tray(me: AppHandle<State>) -> Option<Tray> {
                     s.show(Scope::All, tx);
                     s.toggle_radio(tx);
                 }),
-                "pause" => me.update(|s, _| {
-                    s.desktop.paused = !s.desktop.paused;
-                    s.desktop.held = false;
-                    if let Err(e) = s.configure() {
-                        s.desktop.notice = Some(e);
-                    }
-                    if let Some(t) = &s.desktop.tray {
-                        t.set_menu(menu(s.desktop.paused));
-                    }
-                }),
+                "pause" => me.update(|s, _| s.toggle_pause()),
                 "open" => me.update(State::summon),
                 "apps" | "files" | "settings" => me.update(move |s, tx| {
                     s.show(

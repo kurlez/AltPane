@@ -14,6 +14,17 @@ AltPane
 https://github.com/kurlez/AltPane
 Copyright (c) 2026 Wenfeng Liu
 
+OpenAI, Claude and DeepSeek icon paths from @lobehub/icons-static-svg 1.107.0
+https://github.com/lobehub/lobe-icons
+Copyright (c) 2023 LobeHub
+
+Feishu icon paths from @douyinfe/semi-icons 2.105.2
+https://github.com/DouyinFE/semi-design
+Copyright (c) 2021 DouyinFE
+
+App marks identify their respective products. Trademarks belong to their
+respective owners.
+
 Pinyin readings from pinyin.txt, compiled into AltPane's pinyin.bin
 https://github.com/mozillazg/pinyin-data
 Copyright (c) 2016 mozillazg

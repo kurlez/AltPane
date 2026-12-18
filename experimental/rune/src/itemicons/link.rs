@@ -1,6 +1,8 @@
 //! Read MS-SHLLINK metadata without resolving the shortcut or contacting its target.
 //! The caller validates every candidate after environment expansion.
 
+use crate::catalog::shell::{STORE_PREFIX, valid_app_id};
+use std::path::Path;
 use windows_sys::Win32::Globalization::{CP_ACP, MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 
 fn dword(data: &[u8], offset: usize) -> Option<u32> {
@@ -76,6 +78,61 @@ fn local_target(info: &[u8]) -> Option<String> {
     Some(base)
 }
 
+// A Store shortcut may hold only a PIDL. Read PKEY_AppUserModel_ID from its
+// serialized property storage (MS-PROPSTORE). Never bind a shortcut's PIDL.
+const APP_STORAGE: &[u8] = b"1SPS\x55\x28\x4c\x9f\x79\x9f\x39\x4b\xa8\xd0\xe1\xd4\x2d\xe1\xd5\xf3";
+
+fn package(data: &[u8]) -> Option<String> {
+    let start = data
+        .windows(APP_STORAGE.len())
+        .position(|w| w == APP_STORAGE)?
+        .checked_sub(4)?;
+    let size = dword(data, start)? as usize;
+    let mut properties = data.get(start..)?.get(24..size)?;
+    while let Some(len) = dword(properties, 0).filter(|&len| len >= 13) {
+        let (entry, tail) = properties.split_at_checked(len as usize)?;
+        properties = tail;
+        // PID 5, reserved byte, VT_LPWSTR with two padding bytes.
+        if dword(entry, 4)? == 5 && dword(entry, 9)? == 31 {
+            let count = dword(entry, 13)? as usize;
+            if !(2..=257).contains(&count) {
+                return None;
+            }
+            let id = decode(entry.get(17..17 + count * 2)?, true, true)?;
+            return valid_app_id(&id).then(|| format!("{STORE_PREFIX}{id}"));
+        }
+    }
+    None
+}
+
+// Squirrel launchers name the app in --processStart, with the actual
+// installation directory as the working directory. Accept one basename
+// only. Never run the updater or interpret arbitrary arguments as paths.
+fn launcher_icon(target: &str, work: Option<&str>, args: &str) -> Option<String> {
+    let exe = Path::new(target).file_name()?;
+    let args = args.trim();
+    if exe.eq_ignore_ascii_case("explorer.exe") {
+        let id = args.trim_matches('"').strip_prefix(STORE_PREFIX)?;
+        return valid_app_id(id).then(|| format!("{STORE_PREFIX}{id}"));
+    }
+    if !exe.eq_ignore_ascii_case("update.exe") {
+        return None;
+    }
+    let name = args
+        .strip_prefix("--processStart ")?
+        .trim()
+        .trim_matches('"');
+    let file = Path::new(name);
+    let dir = Path::new(work?);
+    if !dir.is_absolute()
+        || file.file_name()? != name
+        || !file.extension()?.eq_ignore_ascii_case("exe")
+    {
+        return None;
+    }
+    dir.join(file).to_str().map(str::to_owned)
+}
+
 fn parse(data: &[u8]) -> Option<Vec<(String, i32)>> {
     const CLSID: [u8; 16] = [1, 20, 2, 0, 0, 0, 0, 0, 192, 0, 0, 0, 0, 0, 0, 70];
     if dword(data, 0)? != 0x4c || data.get(4..20)? != CLSID {
@@ -85,8 +142,11 @@ fn parse(data: &[u8]) -> Option<Vec<(String, i32)>> {
     let index = dword(data, 0x38)? as i32;
     let mut rest = data.get(0x4c..)?;
     let count = |d: &[u8]| Some(u16::from_le_bytes(*d.first_chunk()?) as usize);
+    let mut store = None;
     if flags & 1 != 0 {
-        rest = rest.get(2 + count(rest)?..)?;
+        let len = count(rest)?;
+        store = package(rest.get(2..2 + len)?);
+        rest = rest.get(2 + len..)?;
     }
     let mut target = None;
     if flags & 2 != 0 {
@@ -98,12 +158,15 @@ fn parse(data: &[u8]) -> Option<Vec<(String, i32)>> {
     // Counted StringData fields in wire order. Never treat arguments as paths.
     let wide = flags & 0x80 != 0;
     let (mut relative, mut icon) = (None, None);
+    let (mut work, mut args) = (None, None);
     for bit in [4, 8, 16, 32, 64] {
         if flags & bit != 0 {
             let length = count(rest)? * if wide { 2 } else { 1 };
             let (field, next) = rest.get(2..)?.split_at_checked(length)?;
             match bit {
                 8 => relative = decode(field, wide, false),
+                16 => work = decode(field, wide, false),
+                32 => args = decode(field, wide, false),
                 64 => icon = decode(field, wide, false),
                 _ => {}
             }
@@ -114,6 +177,9 @@ fn parse(data: &[u8]) -> Option<Vec<(String, i32)>> {
     while let Some(size) = dword(rest, 0).filter(|&size| size >= 8) {
         let (block, next) = rest.split_at_checked(size as usize)?;
         rest = next;
+        if dword(block, 4)? == 0xa0000009 && store.is_none() {
+            store = package(&block[8..]);
+        }
         if size != 0x314 {
             continue;
         }
@@ -128,10 +194,17 @@ fn parse(data: &[u8]) -> Option<Vec<(String, i32)>> {
             _ => {}
         }
     }
+    let app = target
+        .as_deref()
+        .or(env_target.as_deref())
+        .or(relative.as_deref())
+        .and_then(|t| launcher_icon(t, work.as_deref(), args.as_deref()?));
     let mut choices = Vec::new();
     for (path, n) in [
         (env_icon, index),
         (icon, index),
+        (store, 0),
+        (app, 0),
         (target, 0),
         (env_target, 0),
         (relative, 0),
@@ -158,6 +231,55 @@ mod tests {
         data[20] = flags;
         data[56..60].copy_from_slice(&(-42i32).to_le_bytes());
         data
+    }
+
+    #[test]
+    fn reads_only_validated_package_ids_from_shortcut_metadata() {
+        let id = "OpenAI.ChatGPT-Desktop_2p2nqsd0c76g0!ChatGPT";
+        let mut values = vec![0; 4];
+        values.extend_from_slice(APP_STORAGE);
+        let mut prop = vec![0; 17];
+        prop[4] = 5;
+        prop[9] = 31;
+        prop[13] = (id.len() + 1) as u8;
+        prop.extend(id.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
+        prop[0] = prop.len() as u8;
+        values.extend(prop);
+        values[0] = values.len() as u8;
+        let mut data = header(1);
+        data.extend((values.len() as u16).to_le_bytes());
+        data.extend(values);
+        assert_eq!(resources(&data), [(format!("{STORE_PREFIX}{id}"), 0)]);
+        for end in 0..data.len() {
+            assert!(resources(&data[..end]).is_empty());
+        }
+        assert!(
+            launcher_icon(
+                r"C:\Windows\explorer.exe",
+                None,
+                r"shell:AppsFolder\Vendor_Id!App --arg"
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn updater_only_allows_an_executable_basename_in_its_working_directory() {
+        let extract =
+            |s: &str| launcher_icon(r"C:\Feishu\Update.exe", Some(r"C:\Feishu\app-1.2"), s);
+        assert_eq!(
+            extract(r#"--processStart "Feishu.exe""#).unwrap(),
+            r"C:\Feishu\app-1.2\Feishu.exe"
+        );
+        for name in [
+            r"..\evil.exe",
+            r"C:\tools.exe",
+            r"\\host\a.exe",
+            "app.exe --arg",
+            "app.cmd",
+        ] {
+            assert!(extract(&format!("--processStart {name}")).is_none());
+        }
     }
 
     #[test]

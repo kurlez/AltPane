@@ -214,14 +214,21 @@ pub fn everything(_: &str, _: usize) -> Vec<Item> {
 #[cfg(not(windows))]
 pub fn scan_apps() -> Catalog {
     Catalog::build(
-        ["计算器", "Visual Studio Code", "画图", "PowerShell"]
-            .into_iter()
-            .map(|title| Item {
-                title: title.into(),
-                kind: Kind::App,
-                path: PathBuf::from(format!("Start Menu/{title}.lnk")),
-            })
-            .collect(),
+        [
+            "计算器",
+            "Visual Studio Code",
+            "画图",
+            "PowerShell",
+            "ChatGPT",
+            "飞书",
+        ]
+        .into_iter()
+        .map(|title| Item {
+            title: title.into(),
+            kind: Kind::App,
+            path: PathBuf::from(format!("Start Menu/{title}.lnk")),
+        })
+        .collect(),
         true,
     )
 }

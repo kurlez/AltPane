@@ -1,8 +1,8 @@
 # AltPane
 
-> **[AltPane Rune 0.3.0 实验版](experimental/rune/README.md)** · Windows x64 · Rust + Rune · Ctrl+Alt+Space
+> **[AltPane Rune 0.4.0 实验版](experimental/rune/README.md)** · Windows x64 · Rust + Rune · Ctrl+Alt+Space
 >
-> The standalone Rune build now shows native app icons, connects to paired Bluetooth devices and supports copying and moving files from search results. It also includes optional Alt+Tab and Win+Tab switching, Explorer folder jumps and multi-display controls. The WPF app described below is unchanged.
+> The Rune build supports keyboard navigation in action menus and settings, live matching during Chinese IME composition, native app icons, Bluetooth connections and Explorer file actions. Click a file to select it, then double-click or press Enter to open it. The WPF app described below is unchanged.
 
 AltPane is a Windows desktop task switcher that replaces the built-in Alt+Tab UI while it is running. It lists the windows that would normally appear in Alt+Tab, on every connected monitor at once, and stays open when you release the trigger key. Enter, or a click, switches to the selected window. There is no live thumbnail.
 

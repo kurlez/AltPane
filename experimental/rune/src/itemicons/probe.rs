@@ -22,16 +22,13 @@ use windows_sys::Win32::{
         FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_ATTRIBUTE_REPARSE_POINT, GetDriveTypeW,
     },
     System::{
-        Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize},
+        Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize},
         Pipes::PeekNamedPipe,
         Threading::CREATE_NO_WINDOW,
     },
-    UI::{
-        Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_PIDL, SHGetFileInfoW, SHParseDisplayName},
-        WindowsAndMessaging::DestroyIcon,
-    },
 };
 
+const WINDOW_PREFIX: &str = "altpane:window:";
 const ARG: &str = "--altpane-app-icon-probe";
 const MAX_PATH_BYTES: usize = 2048;
 const BYTES: usize = 32 * 32 * 4;
@@ -44,6 +41,10 @@ pub(crate) struct Probe {
 }
 
 impl Probe {
+    pub(crate) fn window_icon(&mut self, raw: isize, pid: u32) -> Option<Vec<u8>> {
+        self.app_icon(Path::new(&format!("{WINDOW_PREFIX}{raw}:{pid}")))
+    }
+
     pub(crate) fn store_icon(&mut self, aumid: &str) -> Option<Vec<u8>> {
         if !valid_app_id(aumid) {
             return None;
@@ -173,7 +174,16 @@ pub fn helper() -> bool {
 
 fn resolve(name: &str, com: bool) -> Option<Vec<u8>> {
     if let Some(id) = name.strip_prefix(STORE_PREFIX) {
-        return (com && valid_app_id(id)).then(|| packaged(name)).flatten();
+        return com.then(|| super::packaged::icon(id)).flatten();
+    }
+    if let Some(source) = name.strip_prefix(WINDOW_PREFIX) {
+        if !com {
+            return None;
+        }
+        let (raw, pid) = source.split_once(':')?;
+        let (id, relaunch) =
+            crate::icons::native::window_properties(raw.parse().ok()?, pid.parse().ok()?)?;
+        return relaunch_icon(&relaunch).or_else(|| super::packaged::icon(&id));
     }
     let path = Path::new(name);
     if !local_file(path) {
@@ -199,8 +209,24 @@ fn resolve(name: &str, com: bool) -> Option<Vec<u8>> {
     if data.len() > MAX_LINK as usize {
         return None;
     }
-    for (name, index) in super::link::resources(&data) {
-        if let Some(file) = resource(&name, path)
+    let candidates = super::link::resources(&data);
+    let packaged = candidates
+        .iter()
+        .any(|(name, _)| name.starts_with(STORE_PREFIX));
+    for (name, index) in candidates {
+        if let Some(id) = name.strip_prefix(STORE_PREFIX) {
+            if com && let Some(icon) = super::packaged::icon(id) {
+                return Some(icon);
+            }
+            continue;
+        }
+        let (name, index) = icon_location(&name, index);
+        if let Some(file) = resource(name, path)
+            // Keep a branded fallback instead of showing the launcher itself.
+            && !file.file_name().is_some_and(|n| {
+                n.eq_ignore_ascii_case("Update.exe")
+                    || (packaged && n.eq_ignore_ascii_case("explorer.exe"))
+            })
             && local_file(&file)
             && let Some(bytes) = crate::icons::native::extract(&file, index)
         {
@@ -208,6 +234,28 @@ fn resolve(name: &str, com: bool) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+fn relaunch_icon(name: &str) -> Option<Vec<u8>> {
+    let (name, index) = icon_location(name, 0);
+    // Window properties are untrusted. Never resolve a relative path against
+    // the switcher or attempt to load a shell extension from a relaunch string.
+    let path = resource(name, Path::new(""))?;
+    if local_file(&path) {
+        crate::icons::native::extract(&path, index)
+    } else {
+        None
+    }
+}
+
+fn icon_location(name: &str, default: i32) -> (&str, i32) {
+    let location = name.trim().strip_prefix('@').unwrap_or(name).trim();
+    if let Some((file, suffix)) = location.rsplit_once(',')
+        && let Ok(index) = suffix.trim().parse::<i32>()
+    {
+        return (file, index);
+    }
+    (location, default)
 }
 
 fn resource(name: &str, link: &Path) -> Option<PathBuf> {
@@ -296,38 +344,24 @@ fn local_file(path: &Path) -> bool {
     true
 }
 
-fn packaged(name: &str) -> Option<Vec<u8>> {
-    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
-    let mut pidl = null_mut();
-    let mut info = SHFILEINFOW::default();
-    unsafe {
-        if SHParseDisplayName(wide.as_ptr(), null_mut(), &mut pidl, 0, null_mut()) < 0
-            || pidl.is_null()
-        {
-            return None;
-        }
-        // SHGFI_PIDL expects a pointer to the absolute ITEMIDLIST, despite
-        // SHGetFileInfoW's LPWSTR signature. The returned HICON is ours.
-        SHGetFileInfoW(
-            pidl.cast(),
-            0,
-            &mut info,
-            size_of::<SHFILEINFOW>() as u32,
-            SHGFI_PIDL | SHGFI_ICON,
-        );
-        CoTaskMemFree(pidl.cast());
-        if info.hIcon.is_null() {
-            return None;
-        }
-        let bytes = crate::icons::native::render(info.hIcon);
-        DestroyIcon(info.hIcon);
-        bytes
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn icon_locations_support_quoted_paths_and_signed_indexes() {
+        assert_eq!(
+            icon_location(r#"@"C:\app,tools\app.dll",-17"#, 0),
+            (r#""C:\app,tools\app.dll""#, -17)
+        );
+        assert_eq!(
+            icon_location(r"C:\app,tools\app.ico", 9),
+            (r"C:\app,tools\app.ico", 9)
+        );
+        assert!(relaunch_icon(r"foo.exe,0").is_none());
+        assert!(relaunch_icon(r"\\server\folder\foo.ico,0").is_none());
+        assert!(relaunch_icon("shell:AppsFolder\\bad").is_none());
+    }
 
     #[test]
     fn reject_remote_and_non_resource_inputs() {

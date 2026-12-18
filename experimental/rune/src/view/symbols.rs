@@ -65,10 +65,78 @@ glyph!(
     CALC,
     "M5 2H19V22H5Z M8 6H16 M9 11H9.1 M15 11H15.1 M9 16H9.1 M15 16H15.1"
 );
-glyph!(
-    APP,
-    "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z"
+// Local vector fallbacks only. Never fetch logos or send process names online.
+static OPENAI: Icon = Icon::svg("app-openai", include_str!("../../assets/icons/openai.svg"));
+static FEISHU: Icon = Icon::svg("app-feishu", include_str!("../../assets/icons/feishu.svg"));
+static FEISHU_HEAD: Icon = Icon::svg(
+    "app-feishu-head",
+    include_str!("../../assets/icons/feishu-head.svg"),
 );
+static FEISHU_WING: Icon = Icon::svg(
+    "app-feishu-wing",
+    include_str!("../../assets/icons/feishu-wing.svg"),
+);
+static CLAUDE: Icon = Icon::svg(
+    "app-claude",
+    include_str!("../../assets/icons/claude-color.svg"),
+);
+static DEEPSEEK: Icon = Icon::svg(
+    "app-deepseek",
+    include_str!("../../assets/icons/deepseek-color.svg"),
+);
+
+fn brand(name: &str) -> Option<&'static Icon> {
+    match name {
+        "chatgpt" | "chatgpt desktop" | "openai.chatgpt" | "chatgpt.exe" | "chatgptdesktop" => {
+            Some(&OPENAI)
+        }
+        "飞书" | "feishu" | "feishu.exe" | "lark" | "lark.exe" | "larksuite" | "lark desktop"
+        | "飞书会议" => Some(&FEISHU),
+        "claude" | "claude desktop" => Some(&CLAUDE),
+        "deepseek" | "深度求索" => Some(&DEEPSEEK),
+        _ => None,
+    }
+}
+
+pub fn window(e: &Entry, size: f32) -> El {
+    // Only consider the caption for a generic host; a browser tab titled
+    // ChatGPT or a document named 飞书 must still have its host's icon.
+    if (e.process.eq_ignore_ascii_case("ApplicationFrameHost") || e.process.starts_with("PID "))
+        && let Some(shape) = brand(&e.title.trim().to_ascii_lowercase())
+    {
+        return brand_tile(shape, size);
+    }
+    app(&e.process, size)
+}
+
+fn brand_tile(shape: &'static Icon, size: f32) -> El {
+    let plate = el()
+        .size(size, size)
+        .radius(size * 0.23)
+        .center()
+        .fill(Color::WHITE);
+    // The small native Rune build uses a single ink per glyph. Overlay
+    // Feishu's three paths in their shared viewBox to preserve the colours.
+    if shape.name == FEISHU.name {
+        let edge = size * 0.95;
+        let offset = (size - edge) / 2.;
+        let layer = |glyph: &'static Icon, tint| {
+            icon(glyph, edge)
+                .pin(Some(offset), Some(offset), None, None)
+                .color(Color::srgb(tint))
+        };
+        return plate
+            .child(layer(&FEISHU, 0x00C5DB))
+            .child(layer(&FEISHU_HEAD, 0x00BC99))
+            .child(layer(&FEISHU_WING, 0x3370FF));
+    }
+    let tint = match shape.name {
+        "app-claude" => 0xd97757,
+        "app-deepseek" => 0x4d6bfe,
+        _ => 0x151515,
+    };
+    plate.child(icon(shape, size * 0.78).color(Color::srgb(tint)))
+}
 
 pub fn device(kind: DeviceType, size: f32, color: Color) -> El {
     use DeviceType::*;
@@ -88,7 +156,11 @@ pub fn device(kind: DeviceType, size: f32, color: Color) -> El {
 }
 
 pub fn app(name: &str, size: f32) -> El {
-    let (shape, color) = match name.to_lowercase().as_str() {
+    let lower = name.trim().to_ascii_lowercase();
+    if let Some(shape) = brand(&lower) {
+        return brand_tile(shape, size);
+    }
+    let (shape, color) = match lower.as_str() {
         "explorer" => (&FOLDER, 0xd4952e),
         "code" | "visual studio code" => (&CODE, 0x217bc9),
         "msedge" | "chrome" | "firefox" => (&BROWSER, 0x15818f),
@@ -97,11 +169,32 @@ pub fn app(name: &str, size: f32) -> El {
         "excel" => (&SHEET, 0x168060),
         "systemsettings" => (&GEAR, 0x536985),
         "计算器" | "calc" => (&CALC, 0x4571a4),
-        _ => (&APP, 0x526288),
+        _ => return initial(name, size),
     };
     el().size(size, size)
         .radius(size * 0.23)
         .center()
         .fill(Color::srgb(color))
         .child(icon(shape, size * 0.7).color(Color::WHITE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_brand_marks_cover_packaged_and_localized_names() {
+        for (name, glyph) in [
+            ("ChatGPT", &OPENAI),
+            ("OpenAI.ChatGPT", &OPENAI),
+            ("Feishu", &FEISHU),
+            ("飞书", &FEISHU),
+            ("Lark", &FEISHU),
+        ] {
+            assert_eq!(brand(&name.to_ascii_lowercase()).unwrap().name, glyph.name);
+            assert_eq!(glyph.view_box(), Some([0., 0., 24., 24.]));
+        }
+        assert!(brand("chatgpt.txt").is_none());
+        assert!(brand("飞书 - microsoft edge").is_none());
+    }
 }

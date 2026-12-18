@@ -79,6 +79,7 @@ pub enum Request {
 
 pub struct Panel {
     pub query: TextEdit,
+    pub preedit: Option<String>,
     devices: Vec<Device>,
     rows: Vec<usize>,
     pub index: usize,
@@ -92,6 +93,7 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             query: search_field(),
+            preedit: None,
             devices: vec![],
             rows: vec![],
             index: 0,
@@ -125,7 +127,12 @@ impl Panel {
         self.select(self.index.saturating_add_signed(amount));
     }
     pub fn filter(&mut self) {
-        let q = self.query.text.to_lowercase();
+        self.preedit = crate::ime::preview(&self.query);
+        let q = self
+            .preedit
+            .as_deref()
+            .unwrap_or(&self.query.text)
+            .to_lowercase();
         let terms: Vec<_> = q.split_whitespace().collect();
         self.rows = self
             .devices
@@ -342,8 +349,10 @@ impl State {
                 tx.focus_when_shown("bt-search", false);
             }
             Key::Escape | Key::Command('b') => self.toggle_radio(tx),
+            Key::Command('o') if !tx.key_repeat() => self.bt_settings(tx),
             Key::Function(5) | Key::Command('r') => self.bt_request(Request::List),
             // Plain Enter may repeat. Use a distinct chord to disconnect.
+            Key::Enter if tx.key_repeat() => {}
             Key::Enter if ev.mods.ctrl => {
                 if let Some((id, _)) = self.bt.confirm {
                     self.bt_choose(id, false);

@@ -99,13 +99,26 @@ impl State {
             tx.focus_when_shown("query", false);
         }
     }
-    pub fn menu(&mut self, i: usize, tx: &mut Tx) {
-        if self.scope == Scope::Jump || self.pick(i).is_none() {
+    fn cycle_scope(&mut self, reverse: bool, tx: &mut Tx) {
+        if self.scope == Scope::Jump {
             return;
         }
-        self.select(i);
-        self.page = Page::Actions;
-        tx.focus_when_shown("query", false);
+        let tabs = [Scope::All, Scope::Folders, Scope::Apps, Scope::Files];
+        let i = tabs.iter().position(|&t| t == self.scope).unwrap_or(0);
+        for step in 1..=tabs.len() {
+            let next = tabs[(i + if reverse { tabs.len() - step } else { step }) % tabs.len()];
+            if self.scope_enabled(next) {
+                self.set_scope(next, tx);
+                return;
+            }
+        }
+    }
+    pub fn scope_enabled(&self, tab: Scope) -> bool {
+        match tab {
+            Scope::Files => self.prefs.on(Setting::Files),
+            Scope::Apps => self.prefs.on(Setting::Apps),
+            _ => true,
+        }
     }
     pub fn refresh(&mut self, tx: &mut Tx) {
         let old = self.selected();
@@ -132,7 +145,9 @@ impl State {
         self.error = None;
         if self.page != Page::List || self.confirm.is_some() {
             self.page = Page::List;
+            self.actions = Default::default();
             self.confirm = None;
+            self.last_key = Instant::now();
         } else if !self.query.text.is_empty() {
             self.query = search_field();
             self.search(tx);
@@ -152,8 +167,18 @@ impl State {
                 hwnd == entry.hwnd && pid == entry.pid && time.elapsed() < Duration::from_secs(4)
             })
         {
+            if self.page == Page::List {
+                self.menu(self.model.index(), tx);
+            }
+            if let Some(i) = self
+                .actions
+                .items()
+                .iter()
+                .position(|&c| c == menu::Choice::Window(Action::EndTask))
+            {
+                self.focus_action(i);
+            }
             self.confirm = Some((entry.hwnd, entry.pid, Instant::now()));
-            self.page = Page::Actions;
             self.error = Some("可能丢失未保存的工作。4 秒内按 Ctrl+Enter 或点击确认结束进程");
             return;
         }
@@ -186,6 +211,9 @@ impl State {
             let _ = (stay, elevate, reveal);
             #[cfg(test)]
             {
+                if let Pick::Item(item) = &pick {
+                    self.opened = Some((item.clone(), reveal));
+                }
                 self.selection = match &pick {
                     Pick::Window(e) | Pick::Pair(e, _) => Some(e.hwnd),
                     _ => None,
@@ -202,7 +230,7 @@ impl State {
         }
     }
     pub fn submit(&mut self, tx: &mut Tx) {
-        if self.page == Page::Settings || self.query.is_composing() {
+        if self.page != Page::List || self.query.is_composing() || tx.key_repeat() {
             return;
         }
         if let Some(pick) = self.selected() {
@@ -219,7 +247,7 @@ impl State {
         if self.page == Page::Bluetooth {
             return self.bt_key(ev, tx);
         }
-        if self.query.preedit().is_some_and(|(s, _)| !s.is_empty()) {
+        if self.page == Page::List && self.query.is_composing() {
             return false;
         }
         let mods = ev.mods;
@@ -227,8 +255,20 @@ impl State {
         match ev.key {
             Key::Command('q') => self.exit(tx),
             Key::Escape => self.escape(tx),
-            Key::Command(',') => self.show_settings(tx),
-            _ if self.page == Page::Settings => return false,
+            _ if self.page == Page::Actions => self.menu_key(ev, tx),
+            Key::Command(',') if !tx.key_repeat() => self.show_settings(tx),
+            #[cfg(windows)]
+            Key::Command('h') if mods.shift && !tx.key_repeat() && self.scope != Scope::Jump => {
+                self.toggle_pause()
+            }
+            _ if self.page == Page::Settings => return self.settings_key(ev, tx),
+            Key::Tab if mods.ctrl || mods.cmd => self.cycle_scope(mods.shift, tx),
+            Key::Command('s') if matches!(self.scope, Scope::All | Scope::Folders) => {
+                self.next_sort(tx)
+            }
+            Key::ContextMenu => self.menu(self.model.index(), tx),
+            Key::Function(10) if mods.shift => self.menu(self.model.index(), tx),
+            Key::Enter if tx.key_repeat() => {}
             Key::Command('b') if !mods.shift => self.toggle_radio(tx),
             Key::Command('c' | 'x' | 'm') if self.file_key(ev, tx) => {}
             Key::Command('e') => self.toggle_folders(tx),
@@ -254,7 +294,11 @@ impl State {
             Key::Command(c @ '0'..='9') => {
                 let index = (c as usize - '0' as usize + 9) % 10;
                 if let Some(pick) = self.pick(index) {
-                    self.activate(pick, false, false, false, tx)
+                    if pick.file_result() && self.scope != Scope::Jump {
+                        self.select(index);
+                    } else {
+                        self.activate(pick, false, false, false, tx);
+                    }
                 }
             }
             // A held Shift+Delete can auto-repeat. Confirmation requires a
@@ -264,10 +308,7 @@ impl State {
                     self.action(Action::EndTask, tx);
                 }
             }
-            Key::Enter if self.confirm.is_some() && mods.ctrl && !mods.shift => {
-                self.action(Action::EndTask, tx)
-            }
-            Key::Delete if blank || self.page == Page::Actions => self.action(Action::Close, tx),
+            Key::Delete if blank => self.action(Action::Close, tx),
             Key::Enter if mods.shift || mods.ctrl || mods.cmd => {
                 if let Some(pick) = self.selected() {
                     self.activate(
@@ -280,14 +321,17 @@ impl State {
                 }
             }
             Key::Enter => self.submit(tx),
-            Key::Text(ref s) if s == " " && blank => self.submit(tx),
+            Key::Text(ref s)
+                if s == " " && blank && !self.selected().is_some_and(|p| p.file_result()) =>
+            {
+                self.submit(tx)
+            }
             Key::Right
                 if self.query.anchor == self.query.focus
                     && self.query.focus == self.query.text.len() =>
             {
                 self.menu(self.model.index(), tx)
             }
-            Key::Left if self.page == Page::Actions => self.escape(tx),
             Key::Up => self.step(-1, false),
             Key::Down => self.step(1, false),
             Key::Tab => self.step(if mods.shift { -1 } else { 1 }, true),

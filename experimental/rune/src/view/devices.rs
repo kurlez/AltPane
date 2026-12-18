@@ -158,7 +158,7 @@ pub(super) fn view(s: &State) -> El {
         )
         .child(spacer())
         .child(
-            button("Windows 蓝牙设置 ↗", false)
+            button("Windows 蓝牙设置  Ctrl+O", false)
                 .key("bt-settings")
                 .on_press(State::bt_settings),
         )
@@ -209,7 +209,7 @@ pub(super) fn view(s: &State) -> El {
             "正在读取设备…"
         } else if bt.failed {
             "蓝牙不可用"
-        } else if bt.query.text.is_empty() {
+        } else if bt.query.text.is_empty() && bt.preedit.is_none() {
             "没有已配对的经典蓝牙设备"
         } else {
             "没有匹配的设备"
