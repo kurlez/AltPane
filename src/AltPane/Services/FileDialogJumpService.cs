@@ -35,17 +35,18 @@ internal sealed class FileDialogJumpService : IDisposable
     NativeRect _lastRect;
     bool _haveRect;
     DispatcherTimer? _follow;
-    DispatcherTimer? _searchTimer;
-    string _pendingQuery = "";
-    int _searchGen;
-    int _iconGen;
-    bool _localsReady;
-    IReadOnlyList<string> _explorer = Array.Empty<string>();
-    IReadOnlyList<string> _recent = Array.Empty<string>();
+    readonly FolderSuggestions _suggestions;
+    readonly SemaphoreSlim _iconSlot = new(1, 1);
+    CancellationTokenSource? _icons;
+    bool _foregroundPending;
     int _armedVk;
     bool _started;
-    bool _suggestionsOpen;
+    // Leave room for a local jump after cancelling a slow network lookup.
+    readonly SemaphoreSlim _checks = new(2, 2);
+    CancellationTokenSource? _checking;
     bool _navigating;
+    bool _readingLocation;
+    int _mruRevision;
     bool _disposed;
 
     public FileDialogJumpService(Func<AppSettings> settings, FileIndexService files, Dispatcher dispatcher)
@@ -55,6 +56,10 @@ internal sealed class FileDialogJumpService : IDisposable
         _dispatcher = dispatcher;
         _mruPath = FolderMruStore.DefaultPath();
         _mru = FolderMruStore.Load(_mruPath);
+        _suggestions = new FolderSuggestions(
+            ExplorerFolders.OpenAsync,
+            token => Task.Run(() => RecentFolders.Read(token), token),
+            SearchAsync, Publish, AppLog.Error);
     }
 
     public void Start()
@@ -113,8 +118,13 @@ internal sealed class FileDialogJumpService : IDisposable
         if (_disposed || !_settings().FileDialogJump || _dialog == 0) return false;
         if (!FileDialogHotkey.Matches(_settings().FileDialogHotkey ?? HotkeyChord.CtrlG(), virtualKey, mods))
             return false;
+        if (!DialogInFront()) return false;
         _armedVk = virtualKey;
-        _dispatcher.BeginInvoke(FocusSearch);
+        var dialog = _dialog;
+        _dispatcher.BeginInvoke(() =>
+        {
+            if (dialog == _dialog && DialogInFront()) FocusSearch();
+        });
         return true;
     }
 
@@ -130,22 +140,29 @@ internal sealed class FileDialogJumpService : IDisposable
 
     void OnEvent(nint hook, uint eventType, nint hwnd, int idObject, int idChild, uint threadId, uint time)
     {
-        if (_disposed || hwnd == 0 || idObject != 0 || idChild != 0) return;
+        // Out-of-context events arrive on the installing dispatcher. Dialog setup
+        // can show dozens of child windows in a single burst.
+        if (_disposed || _foregroundPending || hwnd == 0 || idObject != 0 || idChild != 0) return;
         try
         {
             if (eventType == EventObjectShow)
             {
                 var foreground = NativeMethods.GetForegroundWindow();
-                if (foreground == 0) return;
-                // Children are created after the dialog is already in front. Recheck that dialog.
-                if (hwnd != foreground && NativeMethods.GetAncestor(hwnd, 2u) != foreground)
-                    return;
-                hwnd = foreground;
+                if (foreground == 0 || foreground == _dialog) return;
+                if (hwnd != foreground && NativeMethods.GetAncestor(hwnd, 2u) != foreground) return;
             }
-            _dispatcher.BeginInvoke(() => OnForeground(hwnd));
+            _foregroundPending = true;
+            _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+            {
+                _foregroundPending = false;
+                if (!_started || _disposed) return;
+                var current = NativeMethods.GetForegroundWindow();
+                if (current != 0) OnForeground(current);
+            });
         }
         catch (Exception ex)
         {
+            _foregroundPending = false;
             AppLog.Error(ex);
         }
     }
@@ -158,8 +175,16 @@ internal sealed class FileDialogJumpService : IDisposable
             return;
         }
         if (IsPanel(hwnd)) return;
+        NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
+        if (pid == Environment.ProcessId)
+        {
+            if (_dialog != 0) Detach();
+            return;
+        }
         if (hwnd == _dialog && NativeMethods.IsWindow(_dialog))
         {
+            if (_checking is not null && !_navigating)
+                _panel?.Collapse(clearQuery: false);
             EnsureShown();
             return;
         }
@@ -197,14 +222,12 @@ internal sealed class FileDialogJumpService : IDisposable
 
     void Detach()
     {
-        RememberLocation();
+        RememberLocation(_dialog);
         _dialog = 0;
         _haveRect = false;
         _armedVk = 0;
-        _localsReady = false;
-        _searchGen++;
+        CloseSuggestions();
         _follow?.Stop();
-        _searchTimer?.Stop();
         if (_panel is null) return;
         try
         {
@@ -215,6 +238,12 @@ internal sealed class FileDialogJumpService : IDisposable
         {
             AppLog.Error(ex);
         }
+    }
+
+    bool DialogInFront()
+    {
+        var foreground = NativeMethods.GetForegroundWindow();
+        return _dialog != 0 && (foreground == _dialog || IsPanel(foreground));
     }
 
     void FocusSearch()
@@ -285,171 +314,133 @@ internal sealed class FileDialogJumpService : IDisposable
         Place();
     }
 
-    void OnQuery(string text)
+    async void OnQuery(string text)
     {
-        _pendingQuery = text ?? "";
-        if (_panel is not { IsExpanded: true })
-        {
-            _searchTimer?.Stop();
-            _searchGen++;
-            return;
-        }
-        if (string.IsNullOrWhiteSpace(_pendingQuery))
-        {
-            _searchTimer?.Stop();
-            _searchGen++;
-            ShowSuggestions("");
-            return;
-        }
-        _searchTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
-        _searchTimer.Stop();
-        _searchTimer.Tick -= OnSearch;
-        _searchTimer.Tick += OnSearch;
-        _searchTimer.Start();
+        if (_panel is not { IsExpanded: true }) return;
+        _checking?.Cancel();
+        try { await _suggestions.QueryAsync(text); }
+        catch (Exception ex) { AppLog.Error(ex); }
     }
 
-    void OnSearch(object? sender, EventArgs e)
+    Task<IReadOnlyList<string>> SearchAsync(string text, CancellationToken token)
     {
-        _searchTimer?.Stop();
-        ShowSuggestions(_pendingQuery);
-    }
-
-    void ShowSuggestions(string query)
-    {
-        if (_dialog == 0) return;
-        if (!_localsReady || string.IsNullOrWhiteSpace(query))
-            LoadLocals();
-        var explorer = _explorer;
-        var recent = _recent;
-
-        if (string.IsNullOrWhiteSpace(query))
-        {
-            Publish(FolderMatch.Compose("", explorer, recent, null), "");
-            return;
-        }
-
-        var generation = ++_searchGen;
         var settings = _settings();
         var index = _files.Current;
-        var text = query;
-        Task.Run(() => Search(settings, index, text)).ContinueWith(task => _dispatcher.BeginInvoke(() =>
-        {
-            if (generation != _searchGen || _dialog == 0) return;
-            var matches = task.Status == TaskStatus.RanToCompletion ? task.Result : Array.Empty<string>();
-            Publish(FolderMatch.Compose(text, explorer, recent, matches), text);
-        }));
+        return Task.Run(() => Search(settings, index, text, token), token);
     }
 
-    void LoadLocals()
+    static IReadOnlyList<string> Search(AppSettings settings, FileIndex index, string text, CancellationToken token)
     {
-        try
+        IReadOnlyList<string> everything = [];
+        if (settings.UseEverything)
         {
-            _explorer = ExplorerFolders.Open();
-            _recent = RecentFolders.Read(_mru.Entries);
+            var query = FolderMatch.EverythingQuery(text);
+            everything = new EverythingClient().Query(query, 30, 350, settings.EverythingHttpPort, settings.EverythingHttpFallback).Paths;
         }
-        catch (Exception ex)
+        token.ThrowIfCancellationRequested();
+        if (everything.Count >= 30)
         {
-            AppLog.Error(ex);
-            _explorer = Array.Empty<string>();
-            _recent = _mru.Entries;
+            var full = FolderMatch.Merge(everything, null, 30);
+            if (full.Count == 30) return full;
         }
-        _localsReady = true;
+        var builtin = settings.UseBuiltinFileIndex
+            ? FolderMatch.SearchIndex(index, text, settings.EverythingExcludedPaths, 30, token)
+            : Array.Empty<string>();
+        return FolderMatch.Merge(everything, builtin, 30);
     }
 
-    static IReadOnlyList<string> Search(AppSettings settings, FileIndex index, string text)
+    void Publish(IReadOnlyList<FolderSuggestion> suggestions)
     {
-        try
-        {
-            IReadOnlyList<string> everything = Array.Empty<string>();
-            if (settings.UseEverything)
-            {
-                var query = FolderMatch.EverythingQuery(text);
-                if (query.Length > 0)
-                {
-                    var result = new EverythingClient().Query(query, 30, 350, settings.EverythingHttpPort, settings.EverythingHttpFallback);
-                    everything = result.Paths;
-                }
-            }
-            var builtin = settings.UseBuiltinFileIndex
-                ? FolderMatch.SearchIndex(index, text, settings.EverythingExcludedPaths, 30)
-                : Array.Empty<string>();
-            var primary = everything.Count > 0 ? everything : builtin;
-            var secondary = everything.Count > 0 ? builtin : Array.Empty<string>();
-            return FolderMatch.Merge(primary, secondary, 30);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex);
-            return Array.Empty<string>();
-        }
-    }
-
-    void Publish(IReadOnlyList<FolderSuggestion> suggestions, string query)
-    {
-        if (_panel is null) return;
+        if (_dialog == 0 || _panel is not { IsExpanded: true }) return;
+        CancelIcons();
         var rows = new List<DialogFolderRow>(suggestions.Count);
+        var missing = new List<string>();
         foreach (var item in suggestions)
         {
+            var icon = IconLoader.Materialize(item.Path, 0);
+            if (icon is null) missing.Add(item.Path);
             rows.Add(new DialogFolderRow
             {
                 Path = item.Path,
                 Name = item.Name,
                 Kind = Kind(item.Origin),
-                Icon = IconLoader.Cached(item.Path, 0) ?? IconLoader.Letter(item.Name)
+                Icon = icon ?? IconLoader.Letter(item.Name)
             });
         }
-        _panel.SetRows(rows, null);
-        LoadIcons(rows, ++_iconGen);
-        if (!string.Equals(query, _panel.Query, StringComparison.Ordinal) && string.IsNullOrEmpty(query))
-            _panel.ClearQuery();
+        _panel.SetRows(rows);
+        if (missing.Count == 0) return;
+        _icons = new();
+        LoadIcons(rows, missing, _icons.Token);
     }
 
-    void LoadIcons(List<DialogFolderRow> rows, int generation)
+    void CancelIcons()
     {
-        var paths = new string[rows.Count];
-        for (var i = 0; i < rows.Count; i++) paths[i] = rows[i].Path;
-        Task.Run(() =>
-        {
-            foreach (var path in paths)
-            {
-                try
-                {
-                    if (IconLoader.Cached(path, 0) is not null) continue;
-                    if (ShellIcons.TryFile(path, 0, IconLoader.RequestEdge(), out var pixels))
-                        IconLoader.Keep(path, 0, pixels);
-                }
-                catch (Exception ex)
-                {
-                    AppLog.Error(ex);
-                }
-            }
-        }).ContinueWith(_ => _dispatcher.BeginInvoke(() =>
-        {
-            if (generation != _iconGen || _panel is null) return;
-            foreach (var row in rows)
-                row.Icon = IconLoader.Materialize(row.Path, 0) ?? row.Icon ?? IconLoader.Letter(row.Name);
-            _panel.RefreshRows();
-        }));
+        _icons?.Cancel();
+        _icons?.Dispose();
+        _icons = null;
     }
 
-    void Navigate(string path)
+    async void LoadIcons(List<DialogFolderRow> rows, List<string> missing, CancellationToken token)
     {
-        _navigating = true;
         try
         {
-            if (_dialog == 0 || !NativeMethods.IsWindow(_dialog))
+            await _iconSlot.WaitAsync(token);
+            try
             {
-                AppLog.Info($"file dialog jump class= method=none ok=false path={path} detail=dialog-gone");
-                Detach();
+                await Task.Run(() =>
+                {
+                    var edge = IconLoader.RequestEdge();
+                    foreach (var path in missing)
+                    {
+                        if (token.IsCancellationRequested) return;
+                        if (ShellIcons.TryFile(path, 0, edge, out var pixels))
+                            IconLoader.Keep(path, 0, pixels);
+                    }
+                }, token);
+            }
+            finally { _iconSlot.Release(); }
+            if (token.IsCancellationRequested || _panel is null) return;
+            foreach (var row in rows)
+                row.Icon = IconLoader.Materialize(row.Path, 0) ?? row.Icon;
+            _panel.RefreshRows();
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception ex) { AppLog.Error(ex); }
+    }
+
+    async Task Navigate(string path)
+    {
+        var dialog = _dialog;
+        if (dialog == 0 || _checking is not null || _navigating) return;
+        var thread = NativeMethods.GetWindowThreadProcessId(dialog, out var pid);
+        if (thread == 0) { Detach(); return; }
+
+        using var pending = new CancellationTokenSource();
+        _checking = pending;
+        var token = pending.Token;
+        try
+        {
+            // A disconnected share or a slow automation provider must not block
+            // Esc, typing, or switching to a different application's dialog.
+            var folder = FolderPath.Normalize(path);
+            var surface = await CheckFolderAsync(dialog, folder, token).WaitAsync(token);
+            if (token.IsCancellationRequested || dialog != _dialog || !_suggestions.IsOpen
+                || !IsPanel(NativeMethods.GetForegroundWindow())
+                || thread != NativeMethods.GetWindowThreadProcessId(dialog, out var currentPid) || currentPid != pid)
+                return;
+            if (surface is null || surface.Kind == FileDialogKind.None)
+            {
+                var detail = surface is null ? "not-found" : "dialog-gone";
+                AppLog.Info($"file dialog jump class= method=none ok=false path={path} detail={detail}");
                 return;
             }
-            var cls = ClassOf(_dialog);
-            var surface = new LiveDialogSurface(_dialog);
-            var result = DialogNavigation.Go(surface, path, _save, System.IO.Directory.Exists, step =>
-                AppLog.Info($"file dialog jump class={cls} kind={surface.Kind} method={step.Method} ok={step.Succeeded} path={path} detail={step.Detail}"));
-            if (result.Succeeded)
-                Remember(path);
+
+            _navigating = true;
+            var result = DialogNavigation.Go(surface, folder, _save, onStep: step =>
+                AppLog.Info($"file dialog jump class={FileDialogClassifier.DialogClass} kind={surface.Kind} method={step.Method} ok={step.Succeeded} path={path} detail={step.Detail}"));
+            if (result.Succeeded) Remember(folder);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception ex)
         {
             AppLog.Error(ex);
@@ -457,17 +448,29 @@ internal sealed class FileDialogJumpService : IDisposable
         }
         finally
         {
+            _checking = null;
+            var attempted = _navigating;
             _navigating = false;
-            if (_dialog != 0)
-                _panel?.ReturnFocus(_dialog);
+            if (attempted && dialog == _dialog && !token.IsCancellationRequested && DialogInFront())
+                _panel?.ReturnFocus(dialog);
         }
     }
 
-    static string ClassOf(nint hwnd)
+    async Task<LiveDialogSurface?> CheckFolderAsync(nint dialog, string folder, CancellationToken token)
     {
-        var buffer = new System.Text.StringBuilder(64);
-        NativeMethods.GetClassName(hwnd, buffer, buffer.Capacity);
-        return buffer.ToString();
+        // WaitAsync can free the UI immediately, but Directory.Exists and UIA
+        // cannot be interrupted. Hold the slot until the actual worker finishes.
+        await _checks.WaitAsync(token);
+        try
+        {
+            return await Task.Run(() =>
+            {
+                if (!FolderPath.IsAbsolute(folder) || !Directory.Exists(folder)) return null;
+                token.ThrowIfCancellationRequested();
+                return new LiveDialogSurface(dialog);
+            }, token);
+        }
+        finally { _checks.Release(); }
     }
 
     void Dismiss()
@@ -475,22 +478,25 @@ internal sealed class FileDialogJumpService : IDisposable
         _panel?.ReturnFocus(_dialog);
     }
 
-    void RememberLocation()
+    async void RememberLocation(nint dialog)
     {
-        if (_dialog == 0 || !NativeMethods.IsWindow(_dialog)) return;
+        // This best-effort UI Automation read used to run during foreground
+        // changes, including when the user was trying to leave a hung dialog.
+        if (_disposed || _readingLocation || dialog == 0 || !NativeMethods.IsWindow(dialog)) return;
+        var revision = _mruRevision;
+        _readingLocation = true;
         try
         {
-            var address = DialogAddress.Read(_dialog);
-            if (FolderPath.IsAbsolute(address)) Remember(address);
+            var address = await Task.Run(() => DialogAddress.Read(dialog));
+            if (!_disposed && revision == _mruRevision && FolderPath.IsAbsolute(address)) Remember(address);
         }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex);
-        }
+        catch (Exception ex) { AppLog.Error(ex); }
+        finally { _readingLocation = false; }
     }
 
     void Remember(string path)
     {
+        _mruRevision++;
         var before = _mru.Entries.Count == 0 ? "" : _mru.Entries[0];
         _mru.Remember(path);
         if (_mru.Entries.Count == 0 || string.Equals(before, _mru.Entries[0], StringComparison.OrdinalIgnoreCase))
@@ -507,23 +513,34 @@ internal sealed class FileDialogJumpService : IDisposable
         _panel.NavigateRequested += Navigate;
         _panel.DismissRequested += Dismiss;
         _panel.LayoutChanged += OnPanelLayout;
-        _panel.Closed += (_, _) => _panel = null;
+        _panel.Closed += (_, _) =>
+        {
+            CloseSuggestions();
+            _panel = null;
+        };
         _panel.SetHint(HotkeyLogic.Format(_settings().FileDialogHotkey ?? HotkeyChord.CtrlG()));
         return _panel;
     }
 
-    void OnPanelLayout()
+    async void OnPanelLayout()
     {
         if (_dialog == 0 || _panel is null) return;
         Place();
         if (!_panel.IsExpanded)
         {
-            _suggestionsOpen = false;
+            CloseSuggestions();
             return;
         }
-        if (_suggestionsOpen) return;
-        _suggestionsOpen = true;
-        ShowSuggestions(_panel.Query);
+        if (_suggestions.IsOpen) return;
+        try { await _suggestions.OpenAsync(_mru.Entries, _panel.Query); }
+        catch (Exception ex) { AppLog.Error(ex); }
+    }
+
+    void CloseSuggestions()
+    {
+        _checking?.Cancel();
+        _suggestions.Close();
+        CancelIcons();
     }
 
     static int Dip(int dip, double scale) => Math.Max(1, (int)Math.Round(dip * (scale <= 0 ? 1 : scale)));

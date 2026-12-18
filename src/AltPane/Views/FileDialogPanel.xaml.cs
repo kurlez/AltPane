@@ -28,19 +28,22 @@ public partial class FileDialogPanel : Window
             ApplyChrome(hwnd);
             ApplyExtended(hwnd, noActivate: true);
         };
-        ThemeService.Changed += dark => Dispatcher.BeginInvoke(() =>
+        void OnThemeChanged(bool dark) => Dispatcher.BeginInvoke(() =>
         {
             var hwnd = new WindowInteropHelper(this).Handle;
             if (hwnd != 0) WindowChrome.ApplyBackdrop(hwnd, dark);
         });
+        ThemeService.Changed += OnThemeChanged;
+        Closed += (_, _) => ThemeService.Changed -= OnThemeChanged;
     }
 
     public event Action<string>? QueryChanged;
-    public event Action<string>? NavigateRequested;
+    public event Func<string, Task>? NavigateRequested;
     public event Action? DismissRequested;
     public event Action? LayoutChanged;
 
     bool _navigating;
+    bool _selectionMoved;
     public string Query => SearchBox.Text ?? "";
     public bool IsExpanded { get; private set; }
     public int RowCount => Rows.Items.Count;
@@ -55,11 +58,11 @@ public partial class FileDialogPanel : Window
         UpdateJumpButton();
     }
 
-    public void SetRows(IReadOnlyList<DialogFolderRow> rows, string? keepPath)
+    public void SetRows(IReadOnlyList<DialogFolderRow> rows)
     {
-        var selected = keepPath;
-        if (string.IsNullOrEmpty(selected) && Rows.SelectedItem is DialogFolderRow current)
-            selected = current.Path;
+        // Late sources can improve the top match. Keep an explicit keyboard
+        // selection, but let the default follow the best result.
+        var selected = _selectionMoved ? SelectedPath() : null;
         Rows.ItemsSource = rows;
         EmptyText.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateJumpButton();
@@ -126,6 +129,8 @@ public partial class FileDialogPanel : Window
     {
         var wasOpen = IsExpanded || PopupHost.Visibility == Visibility.Visible;
         IsExpanded = false;
+        _selectionMoved = false;
+        Rows.ItemsSource = null;
         PopupHost.Visibility = Visibility.Collapsed;
         if (clearQuery && SearchBox.Text.Length > 0)
             SearchBox.Text = "";
@@ -149,12 +154,6 @@ public partial class FileDialogPanel : Window
         if (hwnd != 0) ApplyExtended(hwnd, noActivate: true);
         if (!IsExpanded) return;
         Collapse(clearQuery: false);
-    }
-
-    public void ClearQuery()
-    {
-        if (SearchBox.Text.Length == 0) return;
-        SearchBox.Text = "";
     }
 
     void Window_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -192,6 +191,7 @@ public partial class FileDialogPanel : Window
         var next = Rows.SelectedIndex < 0 ? 0 : Rows.SelectedIndex + delta;
         if (next < 0) next = 0;
         if (next >= Rows.Items.Count) next = Rows.Items.Count - 1;
+        _selectionMoved = true;
         Rows.SelectedIndex = next;
         Rows.ScrollIntoView(Rows.SelectedItem);
     }
@@ -213,13 +213,13 @@ public partial class FileDialogPanel : Window
         BeginNavigate(path);
     }
 
-    void BeginNavigate(string path)
+    async void BeginNavigate(string path)
     {
-        if (_navigating) return;
+        if (_navigating || NavigateRequested is not { } navigate) return;
         _navigating = true;
         try
         {
-            NavigateRequested?.Invoke(path);
+            await navigate(path);
         }
         finally
         {
@@ -246,6 +246,7 @@ public partial class FileDialogPanel : Window
 
     void Search_TextChanged(object sender, TextChangedEventArgs e)
     {
+        _selectionMoved = false;
         Placeholder.Visibility = string.IsNullOrEmpty(SearchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
         UpdateJumpButton();
         QueryChanged?.Invoke(SearchBox.Text ?? "");

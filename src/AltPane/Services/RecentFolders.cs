@@ -4,12 +4,12 @@ using AltPane.Core.Dialogs;
 namespace AltPane;
 
 /// <summary>
-/// AltPane's own folder MRU, plus directory targets from the Windows Recent folder.
+/// Directory targets from the Windows Recent folder.
 /// Jump-list OLE files are not parsed.
 /// </summary>
 internal static class RecentFolders
 {
-    public static IReadOnlyList<string> Read(IReadOnlyList<string> remembered, int limit = 12)
+    public static IReadOnlyList<string> Read(CancellationToken token)
     {
         var fromWindows = new List<string>();
         try
@@ -20,6 +20,7 @@ internal static class RecentFolders
             {
                 foreach (var file in new DirectoryInfo(recent).EnumerateFiles("*.lnk").OrderByDescending(item => item.LastWriteTimeUtc).Take(32))
                 {
+                    if (token.IsCancellationRequested) break;
                     try
                     {
                         if (!ShellLinkReader.TryRead(File.ReadAllBytes(file.FullName), out var link)) continue;
@@ -39,6 +40,6 @@ internal static class RecentFolders
         {
             AppLog.Error(ex);
         }
-        return FolderMatch.Merge(remembered, fromWindows, limit);
+        return fromWindows;
     }
 }
