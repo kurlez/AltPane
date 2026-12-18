@@ -719,13 +719,7 @@ internal sealed class SwitcherPresenter
         var app = appHit.App;
         var host = MoveDestination(null);
         DismissSwitcher();
-        if (!AppLauncher.TryLaunch(app, admin: true, out var error) && error is not null)
-            Notify?.Invoke(Localizer.Current.Format(error, app.Name));
-        else
-        {
-            _apps?.Remember(app.Id);
-            if (host is { } bounds) WatchLaunch(app, bounds);
-        }
+        Launch(app, host, admin: true);
     }
 
     void ReloadApps()
@@ -792,13 +786,7 @@ internal sealed class SwitcherPresenter
                 ActivateEntry(window, host);
                 return;
             }
-            if (!AppLauncher.TryLaunch(app, admin: false, out var error) && error is not null)
-                Notify?.Invoke(Localizer.Current.Format(error, app.Name));
-            else
-            {
-                _apps?.Remember(app.Id);
-                if (host is { } bounds) WatchLaunch(app, bounds);
-            }
+            Launch(app, host, admin: false);
             return;
         }
 
@@ -821,43 +809,52 @@ internal sealed class SwitcherPresenter
 
     void SyncSearch() => _apps?.ScheduleSearch(_session?.Query);
 
-    void WatchLaunch(AppEntry app, DisplayBounds host)
+    void Launch(AppEntry app, DisplayBounds? host, bool admin)
     {
-        if (string.IsNullOrWhiteSpace(app.ProcessName)) return;
-        var seen = new HashSet<long>();
-        try
+        // Take the baseline before ShellExecute. A fast app can already be
+        // visible by the time it returns. No shell or process queries here.
+        var seen = host.HasValue && !string.IsNullOrWhiteSpace(app.ProcessName)
+            ? WindowEnumerator.VisibleHandles() : null;
+        if (!AppLauncher.TryLaunch(app, admin, out var error))
         {
-            foreach (var entry in WindowEnumerator.Enumerate(_settings()))
-                seen.Add(entry.Handle);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex);
+            if (error is not null) Notify?.Invoke(Localizer.Current.Format(error, app.Name));
             return;
         }
-        var name = app.ProcessName;
+        _apps?.Remember(app.Id);
+        if (host is { } bounds && seen is not null) WatchLaunch(app.ProcessName, bounds, seen);
+    }
+
+    void WatchLaunch(string name, DisplayBounds host, HashSet<long> seen)
+    {
         var ticks = 0;
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         timer.Tick += (_, _) =>
         {
-            if (++ticks > 15)
-            {
-                timer.Stop();
-                return;
-            }
             try
             {
-                foreach (var entry in WindowEnumerator.Enumerate(_settings()))
+                // Reuse the WinEvent cache instead of asking Explorer about every
+                // window on each tick. Fall back once if a hook missed the launch.
+                var last = ++ticks == 15;
+                if (last) timer.Stop();
+                var entry = last ? null : _windows.FindLaunched(name, seen);
+                if (last && WindowEnumerator.VisibleHandles() is { } visible)
                 {
-                    if (!seen.Add(entry.Handle)) continue;
-                    if (!string.Equals(entry.ProcessName, name, StringComparison.OrdinalIgnoreCase)
-                        && !string.Equals(entry.DisplayProcessName, name, StringComparison.OrdinalIgnoreCase)
-                        && !string.Equals(entry.KillProcessName, name, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    WindowMover.TryMoveTo((nint)entry.Handle, host, MonitorUtil.All());
-                    timer.Stop();
-                    return;
+                    var settings = _settings();
+                    foreach (var hwnd in visible)
+                    {
+                        if (seen.Contains(hwnd) || !WindowEnumerator.TryRead((nint)hwnd, settings, [], 0, out var candidate))
+                            continue;
+                        if (!WindowListCache.MatchesLaunch(candidate, name)) continue;
+                        entry = candidate;
+                        break;
+                    }
                 }
+                if (entry is null) return;
+                var handle = (nint)entry.Handle;
+                NativeMethods.GetWindowThreadProcessId(handle, out var pid);
+                if (pid == 0 || pid != entry.ProcessId || !NativeMethods.IsWindowVisible(handle)) return;
+                timer.Stop();
+                WindowMover.TryMoveTo(handle, host, MonitorUtil.All());
             }
             catch (Exception ex)
             {
@@ -980,34 +977,38 @@ internal sealed class SwitcherPresenter
         if (!settings.DragHoverActivate)
         {
             _dragHover.Reset();
-            window.SetDragFill(null, 0);
+            window.SetDragFill(DragHoverTarget.None, 0);
             return;
         }
 
         var now = Environment.TickCount64;
         var dwell = settings.DragHoverDwellMilliseconds;
-        var empty = target.IsEmpty;
-        var fired = _dragHover.Note(empty ? null : target.Id, now, dwell);
+        var id = target.Id;
+        var empty = id.Length == 0;
+        var fired = _dragHover.Note(id, now, dwell);
         var progress = _dragHover.Progress(now, dwell);
-        window.SetDragFill(empty ? null : _dragHover.TargetId, progress);
+        window.SetDragFill(target, progress);
         if (!empty)
             SelectDragTarget(target);
         if (!fired || empty) return;
 
-        window.SetDragFill(null, 0);
+        window.SetDragFill(DragHoverTarget.None, 0);
         ActivateDragTarget(target);
     }
 
     void SelectDragTarget(DragHoverTarget target)
     {
         if (_session is null) return;
-        var changed = target.Kind switch
+        // SelectHandle reports a match even if this row was already selected.
+        // DragOver and the dwell timer only need to update the progress fill then.
+        var previous = _session.SelectedIndex;
+        var found = target.Kind switch
         {
             DragHoverKind.Window => _session.SelectHandle(target.Handle),
             DragHoverKind.Pair => SelectPair(target),
             _ => false
         };
-        if (changed && _deck.IsVisible) Refresh();
+        if (found && previous != _session.SelectedIndex && _deck.IsVisible) Refresh();
     }
 
     bool SelectPair(DragHoverTarget target)

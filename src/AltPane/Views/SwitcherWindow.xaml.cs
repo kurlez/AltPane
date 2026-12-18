@@ -394,7 +394,7 @@ public partial class SwitcherWindow : Window
     string _thisScreen = "";
     bool _mouseGesture;
     DispatcherTimer? _dragTimer;
-    bool _fileDragInside;
+    IDataObject? _fileDragData;
 
     public SwitcherWindow()
     {
@@ -1602,36 +1602,28 @@ public partial class SwitcherWindow : Window
         return false;
     }
 
-    public void SetDragFill(string? id, double progress)
+    public void SetDragFill(DragHoverTarget target, double progress)
     {
+        // Compare the value types directly instead of formatting an ID per row per tick.
         foreach (var row in _rows)
-        {
-            var match = id is not null && RowDragId(row) == id;
-            row.SetDragProgress(match ? progress : 0);
-        }
+            row.SetDragProgress(progress > 0 && TargetFrom(row) == target ? progress : 0);
         foreach (var row in _sidebarRows)
-        {
-            var match = id is not null && DragHoverTarget.Sidebar(row.Index, row.Key).Id == id;
-            row.SetDragProgress(match ? progress : 0);
-        }
-    }
-
-    static string? RowDragId(SwitcherRow row)
-    {
-        var target = TargetFrom(row);
-        return target.IsEmpty ? null : target.Id;
+            row.SetDragProgress(target.Kind == DragHoverKind.Sidebar && row.Key == target.SidebarKey ? progress : 0);
     }
 
     void Window_PreviewFileDrag(object sender, DragEventArgs e)
     {
         e.Effects = DragDropEffects.None;
         e.Handled = true;
-        if (AllowDragHover?.Invoke() != true || !IsFileDrag(e))
-        {
+        if (_fileDragData is not null && !ReferenceEquals(_fileDragData, e.Data))
             StopFileDrag();
+        // GetFormats crosses into the drag source. Probe once for this data object.
+        if (AllowDragHover?.Invoke() != true || (_fileDragData is null && !IsFileDrag(e)))
+        {
+            if (_fileDragData is not null) StopFileDrag();
             return;
         }
-        _fileDragInside = true;
+        _fileDragData = e.Data;
         StartDragTimer();
         ReportDrag(HitTestTarget(e.GetPosition(this)));
     }
@@ -1641,7 +1633,10 @@ public partial class SwitcherWindow : Window
         e.Effects = DragDropEffects.None;
         e.Handled = true;
         var pos = e.GetPosition(this);
-        if (pos.X >= 0 && pos.Y >= 0 && pos.X <= ActualWidth && pos.Y <= ActualHeight)
+        // WPF synthesizes a point at the origin and no key states on a
+        // cancelled OLE drag. Only ignore transitions between child controls.
+        if (e.KeyStates != DragDropKeyStates.None &&
+            pos.X >= 0 && pos.Y >= 0 && pos.X <= ActualWidth && pos.Y <= ActualHeight)
             return;
         StopFileDrag();
     }
@@ -1663,7 +1658,7 @@ public partial class SwitcherWindow : Window
 
     void DragTimer_Tick(object? sender, EventArgs e)
     {
-        if (!_fileDragInside || AllowDragHover?.Invoke() != true)
+        if (_fileDragData is null || !NativeMethods.AnyMouseButtonDown() || AllowDragHover?.Invoke() != true)
         {
             StopFileDrag();
             return;
@@ -1680,7 +1675,7 @@ public partial class SwitcherWindow : Window
 
     void StopFileDrag(bool notify = true)
     {
-        _fileDragInside = false;
+        _fileDragData = null;
         if (_dragTimer is not null)
         {
             _dragTimer.Stop();
@@ -1688,7 +1683,7 @@ public partial class SwitcherWindow : Window
             _dragTimer = null;
         }
         if (notify) FileDragHover?.Invoke(DragHoverTarget.None);
-        SetDragFill(null, 0);
+        SetDragFill(DragHoverTarget.None, 0);
     }
 
     void ReportDrag(DragHoverTarget target) => FileDragHover?.Invoke(target);

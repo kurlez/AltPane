@@ -4,6 +4,7 @@ using AltPane.Core.Actions;
 using AltPane.Core.Apps;
 using AltPane.Core.Filtering;
 using AltPane.Core.Models;
+using AltPane.Core.Windows;
 
 namespace AltPane;
 
@@ -31,8 +32,18 @@ internal static class WindowEnumerator
     [ThreadStatic] static StringBuilder? TextBuffer;
     [ThreadStatic] static StringBuilder? ClassBuffer;
     [ThreadStatic] static StringBuilder? PathBuffer;
-    [ThreadStatic] static IVirtualDesktopManager? Desktop;
-    [ThreadStatic] static bool DesktopAttempted;
+    [ThreadStatic] static VirtualDesktopProbe? Desktop;
+
+    public static HashSet<long>? VisibleHandles()
+    {
+        var handles = new HashSet<long>();
+        var ok = NativeMethods.EnumWindows((hwnd, _) =>
+        {
+            if (NativeMethods.IsWindowVisible(hwnd)) handles.Add((long)hwnd);
+            return true;
+        }, 0);
+        return ok ? handles : null;
+    }
 
     public static List<WindowEntry> Enumerate(AppSettings settings)
     {
@@ -192,36 +203,8 @@ internal static class WindowEnumerator
         return found;
     }
 
-    static IVirtualDesktopManager? DesktopManager()
-    {
-        if (DesktopAttempted) return Desktop;
-        DesktopAttempted = true;
-        try
-        {
-            Desktop = TryDesktopManager();
-        }
-        catch (Exception ex)
-        {
-            AppLog.Error(ex);
-        }
-        return Desktop;
-    }
-
-    static int DesktopState(nint hwnd)
-    {
-        var desktops = DesktopManager();
-        if (desktops is null) return -1;
-        try
-        {
-            var hr = desktops.IsWindowOnCurrentVirtualDesktop(hwnd, out var current);
-            if (hr != 0) return -1;
-            return current ? 1 : 0;
-        }
-        catch
-        {
-            return -1;
-        }
-    }
+    static int DesktopState(nint hwnd) =>
+        (Desktop ??= new VirtualDesktopProbe(TryDesktopManager)).Read(hwnd);
 
     static int ReadCloak(nint hwnd)
     {
@@ -281,12 +264,25 @@ internal static class WindowEnumerator
         }
     }
 
-    static IVirtualDesktopManager? TryDesktopManager()
+    static VirtualDesktopProbe.Query? TryDesktopManager()
     {
-        var clsid = new Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a");
-        var iid = typeof(IVirtualDesktopManager).GUID;
-        var hr = NativeMethods.CoCreateInstance(ref clsid, 0, 1, ref iid, out var unknown);
-        if (hr != 0 || unknown is null) return null;
-        return (IVirtualDesktopManager)unknown;
+        try
+        {
+            var clsid = new Guid("aa509086-5ca9-4c25-8f95-589d3c07b48a");
+            var iid = typeof(IVirtualDesktopManager).GUID;
+            var hr = NativeMethods.CoCreateInstance(ref clsid, 0, 1, ref iid, out var unknown);
+            if (hr != 0 || unknown is null) return null;
+            var manager = (IVirtualDesktopManager)unknown;
+            return hwnd =>
+            {
+                var result = manager.IsWindowOnCurrentVirtualDesktop(hwnd, out var current);
+                return (result, current);
+            };
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error(ex);
+            return null;
+        }
     }
 }

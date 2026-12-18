@@ -14,13 +14,11 @@ namespace AltPane;
 /// </summary>
 internal sealed class WindowListCache : IDisposable
 {
-    const int QueueCap = 512;
     const int FullScanIntervalMs = 15000;
     const int UsageSaveIntervalMs = 5000;
     const int ArmWindowMs = 2000;
     const uint EventForeground = 0x0003;
     const uint EventObjectCreate = 0x8000;
-    const uint EventObjectHide = 0x8003;
     const uint EventObjectNameChange = 0x800C;
     const uint SkipOwnProcess = 0x0002;
 
@@ -29,7 +27,7 @@ internal sealed class WindowListCache : IDisposable
     readonly ForegroundDwell _dwell = new();
     readonly AppUsageTable _usage = new();
     readonly object _gate = new();
-    readonly Queue<nint> _pending = new();
+    readonly WindowChangeQueue _pending = new();
     readonly uint _self = (uint)Environment.ProcessId;
     readonly nint[] _hooks = new nint[3];
     readonly AutoResetEvent _signal = new(false);
@@ -39,8 +37,7 @@ internal sealed class WindowListCache : IDisposable
     Thread? _thread;
     volatile uint _threadId;
     volatile bool _stop;
-    bool _ready;
-    bool _stale = true;
+    bool _readingWindows;
     bool _usageDirty;
     bool _sidebarDirty = true;
     bool _sidebarReady;
@@ -76,31 +73,58 @@ internal sealed class WindowListCache : IDisposable
 
     public (List<WindowEntry> Entries, long EnumerationMilliseconds) Capture(AppSettings settings)
     {
+        long revision;
         lock (_gate)
         {
-            if (_ready && !_stale && _includeOther == settings.IncludeOtherVirtualDesktops)
+            if (!_pending.NeedsScan && _includeOther == settings.IncludeOtherVirtualDesktops)
                 return (Clone(settings), 0);
+            if (!_pending.NeedsScan) _pending.Invalidate();
+            revision = _pending.Revision;
         }
 
         var clock = System.Diagnostics.Stopwatch.StartNew();
         var list = WindowEnumerator.Enumerate(settings);
-        var copy = CopyOf(list);
-        lock (_gate)
-        {
-            _windows = copy;
-            _includeOther = settings.IncludeOtherVirtualDesktops;
-            _ready = true;
-            _stale = false;
-            _pending.Clear();
-            _lastScan = Environment.TickCount64;
-        }
-        RememberSeen(copy);
+        PublishScan(list, settings, revision);
+        Wake(); // The worker can now drain any edits it deferred until a snapshot was ready.
         return (list, clock.ElapsedMilliseconds);
     }
 
+    void PublishScan(List<WindowEntry> list, AppSettings settings, long revision)
+    {
+        var copy = CopyOf(list);
+        lock (_gate)
+        {
+            if (!_pending.CompleteScan(revision)) return;
+            _windows = copy;
+            _includeOther = settings.IncludeOtherVirtualDesktops;
+            _lastScan = Environment.TickCount64;
+        }
+        RememberSeen(list);
+    }
+
+    public WindowEntry? FindLaunched(string name, HashSet<long> seen)
+    {
+        lock (_gate)
+        {
+            if (_pending.NeedsScan) return null;
+            foreach (var entry in _windows)
+            {
+                if (seen.Contains(entry.Handle) || !MatchesLaunch(entry, name)) continue;
+                // A short-lived splash screen can disappear before its hide event arrives.
+                if (NativeMethods.IsWindowVisible((nint)entry.Handle)) return entry;
+            }
+            return null;
+        }
+    }
+
+    public static bool MatchesLaunch(WindowEntry entry, string name) =>
+        string.Equals(entry.ProcessName, name, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(entry.DisplayProcessName, name, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(entry.KillProcessName, name, StringComparison.OrdinalIgnoreCase);
+
     public void Invalidate()
     {
-        lock (_gate) _stale = true;
+        lock (_gate) _pending.Invalidate();
         Wake();
     }
 
@@ -234,7 +258,7 @@ internal sealed class WindowListCache : IDisposable
         long lastScan;
         lock (_gate)
         {
-            scanNeeded = !_ready || _stale;
+            scanNeeded = _pending.NeedsScan;
             lastScan = _lastScan;
         }
         var wait = CacheLoopTiming.NextWaitMs(
@@ -256,7 +280,7 @@ internal sealed class WindowListCache : IDisposable
         // Out of context, and skip AltPane's own windows: the callback drops them anyway,
         // so the system need not deliver them at all.
         _hooks[0] = NativeMethods.SetWinEventHook(EventForeground, EventForeground, 0, _callback, 0, 0, SkipOwnProcess);
-        _hooks[1] = NativeMethods.SetWinEventHook(EventObjectCreate, EventObjectHide, 0, _callback, 0, 0, SkipOwnProcess);
+        _hooks[1] = NativeMethods.SetWinEventHook(EventObjectCreate, WindowChangeQueue.ObjectHide, 0, _callback, 0, 0, SkipOwnProcess);
         _hooks[2] = NativeMethods.SetWinEventHook(EventObjectNameChange, EventObjectNameChange, 0, _callback, 0, 0, SkipOwnProcess);
         if (_hooks[0] == 0)
             AppLog.Info("Foreground hook was not installed. Focus-time order falls back to Z-order until activations are recorded.");
@@ -279,8 +303,8 @@ internal sealed class WindowListCache : IDisposable
         if (hwnd == 0 || _stop) return;
         if (eventType >= EventObjectCreate && (idObject != 0 || idChild != 0)) return;
         NativeMethods.GetWindowThreadProcessId(hwnd, out var pid);
-        if (pid == 0 || pid == _self) return;
-        if (eventType == EventForeground)
+        if (pid == _self) return;
+        if (eventType == EventForeground && pid != 0)
         {
             var now = Environment.TickCount64;
             var armed = TakeArm((long)hwnd, now);
@@ -289,17 +313,21 @@ internal sealed class WindowListCache : IDisposable
         }
         lock (_gate)
         {
-            if (_pending.Count >= QueueCap)
-            {
-                _stale = true;
-                _pending.Clear();
-                return;
-            }
-            _pending.Enqueue(hwnd);
+            // A COM call on this STA can pump a destroy notification for a window
+            // that the current read is about to add to the cache.
+            var tracked = pid == 0 && (_readingWindows || _pending.NeedsScan || IsTracked(hwnd));
+            if (!_pending.Enqueue(hwnd, eventType, pid, tracked)) return;
         }
         // WinEvents arrive as messages, which already end the wait. The signal also covers
         // a callback dispatched inside the wait itself, so an edit never sits until the deadline.
         _signal.Set();
+    }
+
+    bool IsTracked(nint hwnd)
+    {
+        foreach (var window in _windows)
+            if (window.Handle == (long)hwnd) return true;
+        return false;
     }
 
     bool Pump()
@@ -321,26 +349,19 @@ internal sealed class WindowListCache : IDisposable
     {
         if (_retryAfter != 0 && now < _retryAfter) return false;
         lock (_gate)
-            return !_ready || _stale || now - _lastScan >= FullScanIntervalMs;
+            return _pending.NeedsScan || now - _lastScan >= FullScanIntervalMs;
     }
 
     bool FullScan()
     {
         try
         {
+            long revision;
+            lock (_gate) revision = _pending.Revision;
             var settings = _settings();
+            _readingWindows = true;
             var list = WindowEnumerator.Enumerate(settings);
-            var copy = CopyOf(list);
-            lock (_gate)
-            {
-                _windows = copy;
-                _includeOther = settings.IncludeOtherVirtualDesktops;
-                _ready = true;
-                _stale = false;
-                _pending.Clear();
-                _lastScan = Environment.TickCount64;
-            }
-            RememberSeen(copy);
+            PublishScan(list, settings, revision);
             return true;
         }
         catch (Exception ex)
@@ -348,20 +369,21 @@ internal sealed class WindowListCache : IDisposable
             AppLog.Error(ex);
             return false;
         }
+        finally
+        {
+            _readingWindows = false;
+        }
     }
 
     void Drain()
     {
         nint[] batch;
+        long revision;
         lock (_gate)
         {
-            if (_stale || _pending.Count == 0)
-            {
-                _pending.Clear();
-                return;
-            }
-            batch = _pending.ToArray();
-            _pending.Clear();
+            batch = _pending.Drain();
+            if (batch.Length == 0) return;
+            revision = _pending.Revision;
         }
 
         IReadOnlyList<LiveMonitor> monitors;
@@ -381,7 +403,7 @@ internal sealed class WindowListCache : IDisposable
             int original;
             lock (_gate)
             {
-                if (_stale) return;
+                if (revision != _pending.Revision) return;
                 var index = _windows.FindIndex(item => item.Handle == (long)hwnd);
                 if (index >= 0)
                 {
@@ -401,16 +423,21 @@ internal sealed class WindowListCache : IDisposable
             WindowEntry? entry = null;
             try
             {
+                _readingWindows = true;
                 ok = WindowEnumerator.TryRead(hwnd, settings, monitors, original, out entry);
             }
             catch (Exception ex)
             {
                 AppLog.Error(ex);
             }
+            finally
+            {
+                _readingWindows = false;
+            }
 
             lock (_gate)
             {
-                if (_stale) return;
+                if (revision != _pending.Revision) return;
                 var current = _windows.FindIndex(item => item.Handle == (long)hwnd);
                 if (!ok || entry is null)
                 {
