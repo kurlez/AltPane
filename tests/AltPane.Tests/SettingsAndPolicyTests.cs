@@ -201,6 +201,14 @@ public class HotkeyFormatTests
 public class NativeLayoutTests
 {
     [Fact]
+    public void PropVariant_fits_the_full_shell_property_union()
+    {
+        Assert.Equal(Environment.Is64BitProcess ? 24 : 16, Marshal.SizeOf<NativePropVariant>());
+        Assert.Equal(0, Marshal.OffsetOf<NativePropVariant>(nameof(NativePropVariant.Vt)).ToInt32());
+        Assert.Equal(8, Marshal.OffsetOf<NativePropVariant>(nameof(NativePropVariant.Pointer)).ToInt32());
+    }
+
+    [Fact]
     public void SendInput_struct_is_40_bytes_on_x64()
     {
         if (Environment.Is64BitProcess)

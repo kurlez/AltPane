@@ -65,3 +65,22 @@ public struct NativeInput
     public uint Type;
     public NativeInputUnion Data;
 }
+
+/// <summary>
+/// IPropertyStore.GetValue writes a full PROPVARIANT even when the caller only
+/// reads strings. The union must fit a counted array, including pointer alignment.
+/// </summary>
+[StructLayout(LayoutKind.Explicit)]
+public struct NativePropVariant
+{
+    [FieldOffset(0)] public ushort Vt;
+    [FieldOffset(8)] public nint Pointer;
+    [FieldOffset(8)] CountedArray _vector;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct CountedArray
+    {
+        public uint Count;
+        public nint Data;
+    }
+}

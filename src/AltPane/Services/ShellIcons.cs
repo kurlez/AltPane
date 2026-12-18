@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using AltPane.Core.Icons;
+using AltPane.Core.Interop;
 
 namespace AltPane;
 
@@ -174,8 +175,8 @@ internal static class ShellIcons
     static bool TryFileCore(string path, int index, int edge, out IconLoader.IconPixels pixels)
     {
         pixels = default;
-        if (!File.Exists(path) && !path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase) && path.IndexOf(',') > 0
-            && RelaunchIcon.TryParse(path, out var embedded))
+        if (path.IndexOf(',') > 0 && !path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
+            && !File.Exists(path) && RelaunchIcon.TryParse(path, out var embedded))
         {
             var embeddedPath = Environment.ExpandEnvironmentVariables(embedded.Path);
             if (TryExtract(embeddedPath, embedded.Index, edge, out pixels)) return true;
@@ -360,10 +361,10 @@ internal static class ShellIcons
         try
         {
             var idKey = AppUserModelId;
-            if (store.GetValue(ref idKey, out var idValue) == 0)
+            if (store.GetValue(ref idKey, out var idValue) >= 0)
                 aumid = ReadString(ref idValue);
             var iconKey = RelaunchIconResource;
-            if (store.GetValue(ref iconKey, out var iconValue) == 0)
+            if (store.GetValue(ref iconKey, out var iconValue) >= 0)
                 relaunch = ReadString(ref iconValue);
         }
         finally
@@ -372,7 +373,7 @@ internal static class ShellIcons
         }
     }
 
-    static string ReadString(ref PropVariant value)
+    static string ReadString(ref NativePropVariant value)
     {
         try
         {
@@ -559,7 +560,7 @@ internal static class ShellIcons
     static extern void CoUninitialize();
 
     [DllImport("ole32.dll")]
-    static extern int PropVariantClear(ref PropVariant value);
+    static extern int PropVariantClear(ref NativePropVariant value);
 
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     static extern int SHCreateItemFromParsingName(
@@ -623,13 +624,6 @@ internal static class ShellIcons
         public uint Id;
     }
 
-    [StructLayout(LayoutKind.Explicit)]
-    struct PropVariant
-    {
-        [FieldOffset(0)] public ushort Vt;
-        [FieldOffset(8)] public nint Pointer;
-    }
-
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     struct ShFileInfo
     {
@@ -673,8 +667,8 @@ internal static class ShellIcons
     {
         [PreserveSig] int GetCount(out uint count);
         [PreserveSig] int GetAt(uint index, out PropertyKey key);
-        [PreserveSig] int GetValue(ref PropertyKey key, out PropVariant value);
-        [PreserveSig] int SetValue(ref PropertyKey key, ref PropVariant value);
+        [PreserveSig] int GetValue(ref PropertyKey key, out NativePropVariant value);
+        [PreserveSig] int SetValue(ref PropertyKey key, ref NativePropVariant value);
         [PreserveSig] int Commit();
     }
 }
