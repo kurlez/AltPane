@@ -84,39 +84,31 @@ fn search(s: &State) -> El {
         )
 }
 
-fn image(s: &State, e: &Entry) -> El {
-    if let Some(pixels) = s.icons.get(&(e.hwnd, e.pid)) {
-        return el().size(32.0, 32.0).pixels_fit(pixels, SurfaceFit::Fit);
-    }
+// Explorer rows and directory results should never depend on shell image
+// loading or a particular GPU backend. Use the same drawing at both sizes.
+fn folder_icon(size: f32) -> El {
+    let scale = size / 32.;
+    let part = |x: f32, y: f32, w: f32, h: f32, radius: f32, color| {
+        el().pin(Some(x * scale), Some(y * scale), None, None)
+            .size(w * scale, h * scale)
+            .radius(radius * scale)
+            .fill(Color::srgb(color))
+    };
+    el().size(size, size)
+        .child(part(1., 4., 13., 9., 2.5, 0xf3aa39))
+        .child(part(1., 7., 30., 20., 3., 0xf3aa39))
+        .child(part(3., 10., 26., 11., 1.5, 0xfff1cf))
+        .child(part(1., 13., 30., 15., 3., 0xffcd65))
+}
+
+fn window_icon(s: &State, e: &Entry, size: f32) -> El {
     if e.folder {
-        return el()
-            .size(32.0, 32.0)
-            .child(
-                el().pin(Some(1.0), Some(4.0), None, None)
-                    .size(13.0, 9.0)
-                    .radius(2.5)
-                    .fill(Color::srgb(0xf3aa39)),
-            )
-            .child(
-                el().pin(Some(1.0), Some(7.0), None, None)
-                    .size(30.0, 20.0)
-                    .radius(3.0)
-                    .fill(Color::srgb(0xf3aa39)),
-            )
-            .child(
-                el().pin(Some(3.0), Some(10.0), None, None)
-                    .size(26.0, 11.0)
-                    .radius(1.5)
-                    .fill(Color::srgb(0xfff1cf)),
-            )
-            .child(
-                el().pin(Some(1.0), Some(13.0), None, None)
-                    .size(30.0, 15.0)
-                    .radius(3.0)
-                    .fill(Color::srgb(0xffcd65)),
-            );
+        return folder_icon(size);
     }
-    symbols::window(e, 32.)
+    s.icons.get(&(e.hwnd, e.pid)).map_or_else(
+        || symbols::window(e, size),
+        |pixels| el().size(size, size).pixels_fit(pixels, SurfaceFit::Fit),
+    )
 }
 fn tile(name: &str) -> El {
     initial(name, 32.)
@@ -225,15 +217,14 @@ fn toolbar(s: &State) -> El {
     )
 }
 fn fallback_item(s: &State, item: &Item) -> El {
-    if let Some(icon) = s.item_icons.get(&item.path) {
-        return el().size(32., 32.).pixels_fit(icon, SurfaceFit::Fit);
-    }
-    match item.kind {
-        Kind::Folder => symbols::app("explorer", 32.),
-        Kind::App => s
-            .running_app(item)
-            .map_or_else(|| symbols::app(&item.title, 32.), |e| image(s, e)),
-        Kind::File => tile(
+    match (item.kind, s.item_icons.get(&item.path)) {
+        (Kind::Folder, _) => folder_icon(32.),
+        (_, Some(icon)) => el().size(32., 32.).pixels_fit(icon, SurfaceFit::Fit),
+        (Kind::App, None) => s.running_app(item).map_or_else(
+            || symbols::app(&item.title, 32.),
+            |e| window_icon(s, e, 32.),
+        ),
+        (Kind::File, None) => tile(
             item.path
                 .extension()
                 .and_then(|n| n.to_str())
@@ -269,7 +260,7 @@ fn content(s: &State, pick: &Pick) -> (El, String, String, String) {
                 ));
             }
             (
-                image(s, e),
+                window_icon(s, e, 32.),
                 e.title.clone(),
                 format!("{description}{priority}{state}"),
                 s.model.codes.get(&e.hwnd).cloned().unwrap_or_default(),
@@ -298,7 +289,7 @@ fn content(s: &State, pick: &Pick) -> (El, String, String, String) {
             )
         }
         Pick::Pair(a, b) => (
-            image(s, a),
+            window_icon(s, a, 32.),
             format!("{}  +  {}", a.title, b.title),
             format!("{}   ·   {}", a.app_label(), b.app_label()),
             "并排".into(),
@@ -516,10 +507,7 @@ fn sidebar(s: &State) -> El {
                 .radius(6.)
                 .key(format!("quick-{i}"))
                 .hover_fill(Color::srgb(0x263346))
-                .child(s.icons.get(&(entry.hwnd, entry.pid)).map_or_else(
-                    || symbols::window(&entry, 18.),
-                    |pixels| el().size(18., 18.).pixels_fit(pixels, SurfaceFit::Fit),
-                ))
+                .child(window_icon(s, &entry, 18.))
                 .child(caption)
                 .child(small(format!("F{}", i + 1)).color(accent()))
                 .on_press(move |s: &mut State, tx: &mut Tx| {

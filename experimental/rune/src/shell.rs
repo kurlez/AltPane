@@ -5,6 +5,7 @@ use rune::{
     Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, WindowHandle, WindowOptions,
 };
 use std::{
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -672,6 +673,44 @@ fn make_tray(me: AppHandle<State>) -> Option<Tray> {
     )
     .ok()
 }
+
+fn listen_for_setup(me: AppHandle<State>) -> Option<Arc<OwnedHandle>> {
+    use windows_sys::{
+        Win32::{
+            Foundation::WAIT_OBJECT_0,
+            System::Threading::{CreateEventW, INFINITE, WaitForSingleObject},
+        },
+        core::w,
+    };
+
+    let raw = unsafe {
+        CreateEventW(
+            std::ptr::null(),
+            0,
+            0,
+            w!(r"Local\AltPaneRune.QuitForSetup.v1"),
+        )
+    };
+    if raw.is_null() {
+        return None;
+    }
+    // SAFETY: CreateEventW returned a valid handle owned by this process.
+    let event = Arc::new(unsafe { OwnedHandle::from_raw_handle(raw) });
+    let waiter = event.clone();
+    thread::Builder::new()
+        .name("setup-exit".into())
+        .stack_size(128 * 1024)
+        .spawn(move || {
+            if unsafe { WaitForSingleObject(waiter.as_raw_handle(), INFINITE) } == WAIT_OBJECT_0 {
+                me.update(State::exit);
+            }
+        })
+        .ok()?;
+    // Setup waits for the event to disappear. State::exit can defer quitting
+    // until a file operation finishes, so keep it alive for the whole UI loop.
+    Some(event)
+}
+
 pub fn run(app: App<State>) {
     rune::set_app_id(APP_ID);
     if !rune::single_instance(APP_ID) {
@@ -679,6 +718,7 @@ pub fn run(app: App<State>) {
     }
     let foreground = native::foreground();
     let me = app.handle();
+    let _setup_event = listen_for_setup(me.clone());
     let tray = make_tray(me.clone());
     let background = tray.is_some() && std::env::args_os().any(|s| s == "--background");
     let mut prefs = Preferences::load();

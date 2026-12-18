@@ -269,14 +269,16 @@ impl State {
                 match self.pick(i) {
                     Some(Pick::Window(e)) => tasks.push(e),
                     Some(Pick::Pair(a, b)) => tasks.extend([a, b]),
-                    Some(Pick::Item(item)) => items.push(item),
+                    Some(Pick::Item(item)) if item.kind != Kind::Folder => items.push(item),
                     _ => {}
                 }
             }
             if self.sidebar() {
                 tasks.extend(self.shortcuts.iter().cloned());
             }
-            self.desktop.loader.request(tasks.iter(), &mut self.icons);
+            self.desktop
+                .loader
+                .request(tasks.iter().filter(|e| !e.folder), &mut self.icons);
             self.desktop.item_loader.request(&items);
         }
     }
@@ -475,6 +477,21 @@ fn app() -> App<State> {
         families: ("Inter, AltPane UI", "ui-monospace"),
         on_key: Some(State::key),
         poll: Some(State::poll_preedit),
+        #[cfg(all(not(windows), feature = "preview"))]
+        scenes: &[
+            ("icons", |s| {
+                // A distinctive bitmap on every row, including Explorer. The
+                // latter must still use its folder drawing (tools/check_icons.py).
+                let pixels = Pixels::from_rgba(32, 32, [240, 35, 193, 255].repeat(32 * 32));
+                for e in &s.original {
+                    s.icons.insert((e.hwnd, e.pid), pixels.clone());
+                }
+            }),
+            ("folders", |s| {
+                s.scope = Scope::Folders;
+                s.filter();
+            }),
+        ],
         ..AppSpec::new("AltPane Rune", SIZE, init, view::panel)
     })
 }
