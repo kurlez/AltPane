@@ -12,10 +12,10 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW, GetForegroundWindow,
-    GetShellWindow, GetWindow, GetWindowLongW, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WS_CHILD, WS_EX_APPWINDOW,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    EnumChildWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetClassNameW,
+    GetForegroundWindow, GetShellWindow, GetWindow, GetWindowLongW, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow,
+    ShowWindowAsync, WS_CHILD, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 use windows_sys::core::BOOL;
 
@@ -56,16 +56,29 @@ pub fn snapshot() -> Vec<Entry> {
         if title.is_empty() {
             continue;
         }
-        let process = names.entry(pid).or_insert_with(|| {
-            process_name(pid, &mut path).unwrap_or_else(|| format!("PID {pid}"))
-        });
+        let mut process = names
+            .entry(pid)
+            .or_insert_with(|| process_name(pid, &mut path).unwrap_or_else(|| format!("PID {pid}")))
+            .clone();
+        // Keep the frame PID for HWND validation. Its name is shared by many
+        // different UWP apps, so use the hosted process for display/search.
+        if process.eq_ignore_ascii_case("ApplicationFrameHost")
+            && let Some(child) = hosted_app(hwnd, pid)
+        {
+            process = names
+                .entry(child)
+                .or_insert_with(|| {
+                    process_name(child, &mut path).unwrap_or_else(|| format!("PID {child}"))
+                })
+                .clone();
+        }
         let minimized = unsafe { IsIconic(hwnd) != 0 };
         if window_pid(hwnd) == Some(pid) {
             entries.push(Entry {
                 hwnd: hwnd as isize,
                 pid,
                 title: title.replace(['\r', '\n', '\t'], " "),
-                process: process.clone(),
+                process,
                 minimized,
                 folder,
             });
@@ -84,10 +97,35 @@ unsafe extern "system" fn collect(hwnd: HWND, data: LPARAM) -> BOOL {
     1
 }
 
-fn window_pid(hwnd: HWND) -> Option<u32> {
+pub(super) fn window_pid(hwnd: HWND) -> Option<u32> {
     let mut pid = 0;
     let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     (thread != 0 && pid != 0).then_some(pid)
+}
+
+pub(super) fn hosted_app(frame: HWND, pid: u32) -> Option<u32> {
+    unsafe extern "system" fn find(child: HWND, data: LPARAM) -> BOOL {
+        let mut class = [0u16; 64];
+        let len = unsafe { GetClassNameW(child, class.as_mut_ptr(), class.len() as i32) };
+        if len > 0
+            && class[..len as usize]
+                .iter()
+                .copied()
+                .eq("Windows.UI.Core.CoreWindow".encode_utf16())
+        {
+            // EnumChildWindows calls us synchronously with a pointer to the
+            // local below. Do not send messages to the hosted application.
+            unsafe { *(data as *mut HWND) = child };
+            return 0;
+        }
+        1
+    }
+    let mut child: HWND = std::ptr::null_mut();
+    unsafe { EnumChildWindows(frame, Some(find), &mut child as *mut HWND as LPARAM) };
+    if child.is_null() {
+        return None;
+    }
+    window_pid(child).filter(|&n| n != pid)
 }
 
 fn switchable_window(hwnd: HWND, shell: HWND) -> Option<(u32, bool)> {
@@ -157,21 +195,14 @@ fn shell_class(class: &str) -> bool {
     .any(|name| class.eq_ignore_ascii_case(name))
 }
 
-fn process_name(pid: u32, path: &mut [u16]) -> Option<String> {
+pub(super) fn process_name(pid: u32, path: &mut [u16]) -> Option<String> {
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if raw.is_null() {
         return None;
     }
     // SAFETY: OpenProcess just returned a new, exclusively owned handle.
     let process = unsafe { OwnedHandle::from_raw_handle(raw) };
-    let mut len = path.len() as u32;
-    if unsafe {
-        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut len)
-    } == 0
-    {
-        return None;
-    }
-    let image = String::from_utf16_lossy(&path[..len as usize]);
+    let image = image_name(&process, path)?;
     Some(
         Path::new(&image)
             .file_stem()?
@@ -180,11 +211,27 @@ fn process_name(pid: u32, path: &mut [u16]) -> Option<String> {
     )
 }
 
+pub(super) fn image_name(process: &OwnedHandle, path: &mut [u16]) -> Option<String> {
+    let mut len = path.len() as u32;
+    if unsafe {
+        QueryFullProcessImageNameW(process.as_raw_handle(), 0, path.as_mut_ptr(), &mut len)
+    } == 0
+    {
+        return None;
+    }
+    String::from_utf16(&path[..len as usize]).ok()
+}
+
+pub(super) fn is_current(entry: &Entry) -> bool {
+    switchable_window(entry.hwnd as HWND, unsafe { GetShellWindow() })
+        == Some((entry.pid, entry.folder))
+}
+
 /// Returns whether Windows accepted foreground activation. Windows may deny
 /// it under foreground-lock or integrity rules. Never attach input queues.
 pub fn activate(entry: &Entry) -> bool {
     let hwnd = entry.hwnd as HWND;
-    if switchable_window(hwnd, unsafe { GetShellWindow() }) != Some((entry.pid, entry.folder)) {
+    if !is_current(entry) {
         return false;
     }
     // Only restore a currently minimized target. Showing a visible one again

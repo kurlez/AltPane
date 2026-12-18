@@ -68,7 +68,7 @@ mod worker {
                             };
                             let source = pending.clone();
                             me.update_if(move |state, _| {
-                                if !Arc::ptr_eq(&source, &state.loader.queue)
+                                if !Arc::ptr_eq(&source, &state.desktop.loader.queue)
                                     || !source.lock().unwrap().accept(session, key)
                                 {
                                     return false;
@@ -110,7 +110,7 @@ mod worker {
 }
 
 #[cfg(windows)]
-mod native {
+pub(crate) mod native {
     use std::{mem::size_of, ptr::null_mut, slice};
     use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::*, UI::WindowsAndMessaging::*};
 
@@ -166,7 +166,7 @@ mod native {
         }
     }
 
-    fn render(icon: HICON) -> Option<Vec<u8>> {
+    pub(crate) fn render(icon: HICON) -> Option<Vec<u8>> {
         // Draw over black and white in a single top-down DIB. This also handles
         // legacy icons with a transparency mask and no meaningful alpha byte.
         let info = BITMAPINFO {

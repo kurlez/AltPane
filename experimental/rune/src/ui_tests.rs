@@ -1,0 +1,259 @@
+use super::*;
+use rune::{Env, Mods, Runtime};
+
+fn start() -> Runtime<State> {
+    let mut ui = app().headless_runtime(SIZE, Env::new(true, 1.0));
+    ui.frame(0.0);
+    ui
+}
+
+fn press(ui: &mut Runtime<State>, key: Key) {
+    ui.key(KeyEvent {
+        key,
+        mods: Mods::default(),
+    });
+    ui.frame(1.0 / 60.0);
+}
+
+#[test]
+fn type_search_clear_and_move_selection() {
+    let mut ui = start();
+    assert_eq!(ui.state.model.index(), 1);
+    press(&mut ui, Key::Text("xz explorer".into()));
+    assert_eq!(ui.state.model.rows().len(), 1);
+    assert_eq!(ui.state.model.selected().unwrap().title, "下载");
+    press(&mut ui, Key::Escape);
+    assert!(ui.state.query.text.is_empty());
+    assert_eq!(ui.state.model.index(), 1);
+    press(&mut ui, Key::Tab);
+    assert_eq!(ui.state.model.index(), 2);
+    ui.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    ui.frame(1.0 / 60.0);
+    assert_eq!(ui.state.model.index(), 1);
+    press(&mut ui, Key::Up);
+    press(&mut ui, Key::Up);
+    assert_eq!(ui.state.model.index(), 0);
+    press(&mut ui, Key::End);
+    assert_eq!(ui.state.model.index(), 7);
+    assert!(ui.find("window-8-17").is_some());
+    assert!(ui.find("window-1-10").is_none());
+    press(&mut ui, Key::Tab);
+    assert_eq!(ui.state.model.index(), 0);
+    assert!(ui.find("window-1-10").is_some());
+}
+
+#[test]
+fn enter_ignores_empty_results_and_commits_selection() {
+    let mut ui = start();
+    press(&mut ui, Key::Text("no matches here".into()));
+    assert_eq!(ui.state.model.rows().len(), 0);
+    press(&mut ui, Key::Enter);
+    assert_eq!(ui.state.selection, None);
+    press(&mut ui, Key::Escape);
+    press(&mut ui, Key::PageDown);
+    assert_eq!(ui.state.model.index(), 7);
+    press(&mut ui, Key::Enter);
+    assert_eq!(ui.state.selection, Some(8));
+}
+
+#[test]
+fn folder_mode_keeps_query_and_focus_after_refresh() {
+    let mut ui = start();
+    ui.key(KeyEvent {
+        key: Key::Command('e'),
+        mods: Mods {
+            cmd: true,
+            ctrl: true,
+            ..Default::default()
+        },
+    });
+    ui.frame(1.0 / 60.0);
+    assert!(ui.state.model.folders_only);
+    assert_eq!(ui.state.model.rows().len(), 2);
+    press(&mut ui, Key::Text("wd".into()));
+    assert_eq!(ui.state.model.selected().unwrap().title, "文档");
+    ui.click("refresh");
+    ui.frame(1.0 / 60.0);
+    assert_eq!(ui.state.model.rows().len(), 1);
+    ui.click("folders");
+    ui.frame(1.0 / 60.0);
+    assert!(!ui.state.model.folders_only);
+    assert_eq!(ui.state.query.text, "wd");
+    press(&mut ui, Key::Escape);
+    press(&mut ui, Key::Text("Edge".into()));
+    assert_eq!(ui.state.model.selected().unwrap().process, "msedge");
+}
+
+#[test]
+fn mouse_activates_the_visible_row_even_if_another_is_selected() {
+    let mut ui = start();
+    press(&mut ui, Key::Text("explorer".into()));
+    assert_eq!(ui.state.model.rows().len(), 2);
+    ui.click("window-7-16");
+    ui.frame(1.0 / 60.0);
+    assert_eq!(ui.state.selection, Some(7));
+}
+fn click(ui: &mut Runtime<State>, name: &str) {
+    assert!(ui.find(name).is_some(), "missing control {name}");
+    ui.click(name);
+    ui.frame(1. / 60.);
+}
+fn modified(ui: &mut Runtime<State>, key: Key, ctrl: bool, shift: bool) {
+    ui.key(KeyEvent {
+        key,
+        mods: Mods {
+            cmd: ctrl,
+            ctrl,
+            shift,
+            ..Default::default()
+        },
+    });
+    ui.frame(1. / 60.);
+}
+#[test]
+fn settings_return_to_search_without_stealing_shortcuts_by_default() {
+    let mut ui = start();
+    assert!(!ui.state.prefs.on(Setting::AltTab));
+    assert!(!ui.state.prefs.on(Setting::WinTab));
+    press(&mut ui, Key::Text("edge".into()));
+    click(&mut ui, "settings");
+    assert_eq!(ui.state.page, Page::Settings);
+    click(&mut ui, "option-AltTab");
+    click(&mut ui, "option-Sidebar");
+    assert!(ui.state.prefs.on(Setting::AltTab));
+    click(&mut ui, "done");
+    assert_eq!(ui.state.page, Page::List);
+    assert!(ui.find("quick-0").is_none());
+    assert_eq!(ui.state.query.text, "edge");
+    press(&mut ui, Key::Escape);
+    press(&mut ui, Key::Text("wd".into()));
+    assert_eq!(ui.state.model.selected().unwrap().title, "文档");
+}
+#[test]
+fn apps_and_files_reject_stale_results_and_preserve_identity() {
+    let mut ui = start();
+    click(&mut ui, "apps");
+    assert_eq!(ui.state.count(), 4);
+    press(&mut ui, Key::Text("jsq".into()));
+    assert_eq!(ui.state.items[0].title, "计算器");
+    let id = ui.state.revision;
+    let late = ui.state.items.clone();
+    press(&mut ui, Key::Escape);
+    click(&mut ui, "files");
+    assert_eq!(ui.state.count(), 0);
+    press(&mut ui, Key::Text("项目".into()));
+    assert_eq!(ui.state.count(), 2);
+    assert!(!ui.state.receive(id, late, true));
+    press(&mut ui, Key::Down);
+    let selected = ui.state.selected();
+    let mut rows = ui.state.items.clone();
+    rows.reverse();
+    assert!(ui.state.receive(ui.state.revision, rows, true));
+    assert_eq!(ui.state.selected(), selected);
+    assert_eq!(ui.state.model.index(), 0);
+    assert!(ui.state.items.iter().all(|item| item.kind == Kind::File));
+}
+#[test]
+fn action_menu_and_priority_keep_the_same_window() {
+    let mut ui = start();
+    let target = ui.state.selected();
+    press(&mut ui, Key::Right);
+    assert_eq!(ui.state.page, Page::Actions);
+    assert!(ui.find("action-Minimize").is_some());
+    modified(&mut ui, Key::Command('p'), true, true);
+    assert_eq!(ui.state.page, Page::List);
+    assert_eq!(ui.state.model.index(), 0);
+    assert_eq!(ui.state.selected(), target);
+    assert_eq!(ui.state.shortcuts[0].process, "explorer");
+    click(&mut ui, "sort");
+    assert_eq!(ui.state.prefs.sort, preferences::Sort::Focus);
+    assert_eq!(ui.state.selected(), target);
+    modified(&mut ui, Key::Command('b'), true, true);
+    assert!(!ui.state.shortcuts.iter().any(|e| e.folder));
+    assert_eq!(ui.state.selected(), target);
+    modified(&mut ui, Key::Command('u'), true, true);
+    assert!(ui.state.prefs.priority.is_empty());
+}
+#[test]
+fn key_repeat_cannot_confirm_end_task() {
+    let mut ui = start();
+    modified(&mut ui, Key::Delete, false, true);
+    let first = ui.state.confirm;
+    assert!(first.is_some());
+    modified(&mut ui, Key::Delete, false, true);
+    assert_eq!(ui.state.confirm, first);
+    press(&mut ui, Key::Escape);
+    assert!(ui.state.confirm.is_none());
+    assert_eq!(ui.state.page, Page::List);
+}
+#[test]
+fn digit_space_and_function_keys_activate_the_intended_target() {
+    let mut ui = start();
+    modified(&mut ui, Key::Command('3'), true, false);
+    assert_eq!(ui.state.selection, Some(3));
+    let mut ui = start();
+    press(&mut ui, Key::Text(" ".into()));
+    assert_eq!(ui.state.selection, Some(2));
+    let mut ui = start();
+    press(&mut ui, Key::Function(1));
+    assert_eq!(ui.state.selection, Some(1));
+}
+#[test]
+fn hover_does_not_scroll_a_different_target_under_the_pointer() {
+    let mut ui = start();
+    let rows = ui.state.visible();
+    ui.state.hover(5);
+    assert_eq!(ui.state.visible(), rows);
+    assert_eq!(ui.state.model.index(), 5);
+    press(&mut ui, Key::Down);
+    assert!(ui.state.visible().contains(&6));
+}
+#[test]
+fn local_screen_can_filter_windows_without_changing_the_query() {
+    let mut ui = start();
+    ui.state.screen_count = 2;
+    ui.state.screens = HashMap::from([(2, 2), (7, 1)]);
+    press(&mut ui, Key::Text("explorer".into()));
+    click(&mut ui, "local");
+    assert_eq!(ui.state.query.text, "explorer");
+    assert_eq!(ui.state.window_count(), 1);
+    assert_eq!(ui.state.model.selected().unwrap().hwnd, 7);
+    modified(&mut ui, Key::Command('d'), true, true);
+    assert_eq!(ui.state.window_count(), 2);
+}
+#[test]
+fn jump_accepts_only_folders_and_does_not_expose_normal_actions() {
+    let mut ui = start();
+    ui.state.scope = Scope::Jump;
+    ui.state.recent = vec!["/Projects".into(), "/Work".into(), "/work".into()];
+    ui.state.filter();
+    press(&mut ui, Key::Text("/Work".into()));
+    assert_eq!(ui.state.count(), 1);
+    assert_eq!(ui.state.items[0].path, PathBuf::from("/Work"));
+    assert!(ui.find("navigate").is_some());
+    assert!(ui.find("settings").is_none());
+    press(&mut ui, Key::Right);
+    assert_eq!(ui.state.page, Page::List);
+    modified(&mut ui, Key::Command('e'), true, false);
+    assert_eq!(ui.state.scope, Scope::Jump);
+    press(&mut ui, Key::Escape);
+    assert_eq!(ui.state.count(), 2);
+    assert!(ui.state.items.iter().all(|item| item.kind == Kind::Folder));
+}
+#[test]
+fn drag_hit_testing_includes_only_visible_rows_and_sidebar_entries() {
+    let ui = start();
+    let s = &ui.state;
+    assert_eq!(view::drag_row(s, 55., 154.), Some(0));
+    assert_eq!(view::drag_row(s, 55., 194.), Some(1));
+    assert_eq!(view::drag_row(s, 280., 442.), Some(5));
+    assert_eq!(view::drag_row(s, 280., 169.), None);
+    assert_eq!(view::drag_row(s, 142., 184.), None);
+    assert_eq!(view::drag_row(s, 550., 469.), None);
+}

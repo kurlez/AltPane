@@ -10,7 +10,7 @@ assert font["name"].getDebugName(1) == "Noto Sans CJK SC"
 
 # Include the static labels, punctuation and keyboard hints only. Dynamic
 # window titles outside this subset still use Rune's system font fallback.
-labels = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").glob("*.rs"))
+labels = "".join(path.read_text(encoding="utf-8") for path in (ROOT / "src").rglob("*.rs"))
 options = subset.Options()
 options.name_IDs = [0, 1, 2, 3, 4, 5, 6, 13, 14]
 subsetter = subset.Subsetter(options=options)

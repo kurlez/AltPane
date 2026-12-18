@@ -3,47 +3,108 @@
     windows_subsystem = "windows"
 )]
 
+mod catalog;
+mod commands;
+mod model;
+mod preferences;
+mod search;
+mod usage;
+mod view;
+
+#[cfg(windows)]
+mod controls;
+#[cfg(windows)]
+mod dialog;
+#[cfg(windows)]
+mod drag;
+#[cfg(windows)]
+mod folders;
 #[cfg(any(windows, test))]
 mod icons;
-mod model;
+#[cfg(windows)]
+mod itemicons;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
 mod shell;
-mod view;
+#[cfg(windows)]
+mod startup;
+#[cfg(windows)]
+mod trigger;
 
+use catalog::{Item, Kind};
 use model::{Entry, Model};
+use preferences::{OptionKey as Setting, Preferences};
 use rune::{App, AppSpec, Key, KeyEvent, Pixels, TextEdit, Tx};
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf, time::Instant};
 
 const VISIBLE: usize = 6;
-const SIZE: (f32, f32) = (612.0, 466.0);
+const SIZE: (f32, f32) = (764., 510.);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+    EndTask,
+    Move,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    All,
+    Folders,
+    Apps,
+    Files,
+    Jump,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Page {
+    #[default]
+    List,
+    Settings,
+    Actions,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Pick {
+    Window(Entry),
+    Pair(Entry, Entry),
+    Item(Item),
+}
 
 struct State {
     model: Model,
+    original: Vec<Entry>,
+    previous: isize,
+    pairs: Vec<(Entry, Entry)>,
+    shortcuts: Vec<Entry>,
+    items: Vec<Item>,
+    recent: Vec<PathBuf>,
     query: TextEdit,
+    prefs: Preferences,
+    scope: Scope,
+    page: Page,
+    pending: bool,
+    revision: u64,
+    screens: HashMap<isize, usize>,
+    current_screen: usize,
+    screen_count: usize,
+    local_only: bool,
+    report: usage::Report,
     icons: HashMap<(isize, u32), Pixels>,
+    item_icons: HashMap<PathBuf, Pixels>,
     error: Option<&'static str>,
+    confirm: Option<(isize, u32, Instant)>,
     wheel: f32,
+    last_key: Instant,
+    hover_first: Option<usize>,
     #[cfg(all(test, not(windows)))]
     selection: Option<isize>,
     #[cfg(windows)]
-    me: rune::AppHandle<State>,
-    #[cfg(windows)]
-    loader: icons::Loader,
-    #[cfg(windows)]
-    resident: bool,
-    #[cfg(windows)]
-    shortcut_failed: bool,
-}
-
-fn visible(model: &Model) -> impl Iterator<Item = (usize, &Entry)> + Clone {
-    let len = model.rows().len();
-    let start = model
-        .index()
-        .saturating_sub(VISIBLE / 2)
-        .min(len.saturating_sub(VISIBLE));
-    model.rows().enumerate().skip(start).take(VISIBLE)
+    desktop: shell::Desktop,
 }
 
 fn search_field() -> TextEdit {
@@ -53,126 +114,310 @@ fn search_field() -> TextEdit {
 }
 
 impl State {
-    fn update_list(&mut self) {
-        self.error = None;
-        #[cfg(windows)]
-        self.loader.request(visible(&self.model).map(|(_, e)| e));
-    }
-
-    fn search(&mut self, _: &mut Tx) {
-        self.model.filter(&self.query.text);
-        self.wheel = 0.0;
-        self.update_list();
-    }
-
-    fn step(&mut self, by: i32) {
-        self.model.step(by);
-        self.update_list();
-    }
-
-    fn toggle_folders(&mut self, tx: &mut Tx) {
-        self.model.folders_only = !self.model.folders_only;
-        self.search(tx);
-        tx.focus_when_shown("query", false);
-    }
-
-    fn refresh(&mut self, tx: &mut Tx) {
-        #[cfg(windows)]
-        {
-            self.loader.reset();
-            self.icons.clear();
-            let scope = self.model.folders_only;
-            self.model = Model::new(native::snapshot(), 0);
-            self.model.folders_only = scope;
+    fn new(prefs: Preferences, #[cfg(windows)] desktop: shell::Desktop) -> Self {
+        Self {
+            model: Model::new(vec![], 0),
+            original: vec![],
+            previous: 0,
+            pairs: vec![],
+            shortcuts: vec![],
+            items: vec![],
+            recent: vec![],
+            query: search_field(),
+            prefs,
+            scope: Scope::All,
+            page: Page::List,
+            pending: false,
+            revision: 0,
+            screens: Default::default(),
+            current_screen: 1,
+            screen_count: 1,
+            local_only: false,
+            report: Default::default(),
+            icons: Default::default(),
+            item_icons: Default::default(),
+            error: None,
+            confirm: None,
+            wheel: 0.,
+            last_key: Instant::now(),
+            hover_first: None,
+            #[cfg(all(test, not(windows)))]
+            selection: None,
+            #[cfg(windows)]
+            desktop,
         }
-        self.search(tx);
-        tx.focus_when_shown("query", false);
     }
 
-    fn dismiss(&mut self, tx: &mut Tx) {
-        #[cfg(windows)]
-        if self.resident {
-            self.loader.reset();
-            self.icons.clear();
-            self.model = Model::new(Vec::new(), 0);
-            self.query = search_field();
-            self.me.hide();
-            return;
-        }
-        tx.quit();
-    }
-
-    fn escape(&mut self, tx: &mut Tx) {
-        if self.query.text.is_empty() {
-            self.dismiss(tx);
+    fn window_count(&self) -> usize {
+        if matches!(self.scope, Scope::All | Scope::Folders) {
+            self.model.rows().len()
         } else {
-            self.query = search_field();
-            self.search(tx);
-            tx.focus_when_shown("query", false);
+            0
         }
     }
-
-    fn switch_to(&mut self, entry: &Entry, tx: &mut Tx) {
-        #[cfg(windows)]
-        if !native::activate(entry) {
-            self.refresh(tx);
-            self.error = Some("无法切换，窗口列表已刷新");
-            return;
-        }
-        #[cfg(not(windows))]
-        eprintln!("Preview selection: {}", entry.title);
-        #[cfg(all(test, not(windows)))]
+    fn pair_count(&self) -> usize {
+        if self.scope == Scope::All
+            && self.query.text.is_empty()
+            && self.prefs.on(Setting::Pairs)
+            && !self.local_only
         {
-            self.selection = Some(entry.hwnd);
-        }
-        self.dismiss(tx);
-    }
-
-    fn submit(&mut self, tx: &mut Tx) {
-        if let Some(entry) = self.model.selected().cloned() {
-            self.switch_to(&entry, tx);
+            self.pairs.len()
+        } else {
+            0
         }
     }
+    fn count(&self) -> usize {
+        self.window_count() + self.pair_count() + self.items.len()
+    }
 
-    fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        match ev.key {
-            Key::Up => self.step(-1),
-            Key::Down => self.step(1),
-            Key::Tab => self.step(if ev.mods.shift { -1 } else { 1 }),
-            Key::PageDown => {
-                let remaining = self
-                    .model
-                    .rows()
-                    .len()
-                    .saturating_sub(self.model.index() + 1);
-                self.step(remaining.min(VISIBLE) as i32);
+    fn pick(&self, i: usize) -> Option<Pick> {
+        let n = self.window_count();
+        if i < n {
+            return self.model.rows().nth(i).cloned().map(Pick::Window);
+        }
+        if i < n + self.pair_count() {
+            let (a, b) = &self.pairs[i - n];
+            return Some(Pick::Pair(a.clone(), b.clone()));
+        }
+        self.items
+            .get(i - n - self.pair_count())
+            .cloned()
+            .map(Pick::Item)
+    }
+
+    fn selected(&self) -> Option<Pick> {
+        if self.model.index() < self.window_count() {
+            return self.model.selected().cloned().map(Pick::Window);
+        }
+        self.pick(self.model.index())
+    }
+    fn visible(&self) -> std::ops::Range<usize> {
+        let count = self.count();
+        let index = self.model.index();
+        let first = self
+            .hover_first
+            .filter(|&start| (start..start + VISIBLE).contains(&index))
+            .unwrap_or_else(|| index.saturating_sub(VISIBLE / 2))
+            .min(count.saturating_sub(VISIBLE));
+        first..(first + VISIBLE).min(count)
+    }
+    fn find(&self, old: &Pick) -> Option<usize> {
+        match old {
+            Pick::Window(e) if self.window_count() > 0 => self
+                .model
+                .rows()
+                .position(|r| r.hwnd == e.hwnd && r.pid == e.pid),
+            Pick::Item(item) => self
+                .items
+                .iter()
+                .position(|i| i.path == item.path)
+                .map(|i| i + self.window_count() + self.pair_count()),
+            Pick::Pair(a, b) if self.pair_count() > 0 => self
+                .pairs
+                .iter()
+                .position(|(x, y)| a.hwnd == x.hwnd && b.hwnd == y.hwnd)
+                .map(|i| i + self.window_count()),
+            _ => None,
+        }
+    }
+    fn restore_selection(&mut self, pick: Option<Pick>) {
+        if let Some(old) = pick
+            && let Some(i) = self.find(&old)
+        {
+            self.model.select(i);
+        } else if self.model.index() >= self.count() {
+            self.model.select(self.count().saturating_sub(1));
+        }
+        self.update_list();
+    }
+    fn update_list(&mut self) {
+        #[cfg(windows)]
+        {
+            let mut tasks = vec![];
+            let mut items = vec![];
+            for i in self.visible() {
+                match self.pick(i) {
+                    Some(Pick::Window(e)) => tasks.push(e),
+                    Some(Pick::Pair(a, b)) => tasks.extend([a, b]),
+                    Some(Pick::Item(item)) => items.push(item),
+                    _ => {}
+                }
             }
-            Key::PageUp => self.step(-(self.model.index().min(VISIBLE) as i32)),
-            Key::Escape => self.escape(tx),
-            Key::Function(5) => self.refresh(tx),
-            Key::Command('e') => self.toggle_folders(tx),
-            Key::Command('q') => tx.quit(),
-            _ => return false,
+            self.desktop.loader.request(tasks.iter());
+            self.desktop.item_loader.request(&items);
         }
+    }
+
+    fn organize(&mut self) {
+        let rows = self.prefs.ordered(&self.original, &self.report);
+        self.shortcuts = self.prefs.frequent(&self.original, &self.report.minutes);
+        let paths = std::mem::take(&mut self.model.paths);
+        let codes = std::mem::take(&mut self.model.codes);
+        let mut model = Model::new(rows, self.previous);
+        if !codes.is_empty() {
+            model.codes = codes;
+        }
+        model.update_paths(paths);
+        self.model = model;
+        self.filter();
+    }
+    fn filter(&mut self) {
+        self.hover_first = None;
+        self.model.folders_only = self.scope == Scope::Folders;
+        self.model.screen_filter = self.local_only.then(|| {
+            self.screens
+                .iter()
+                .filter_map(|(&hwnd, &id)| (id == self.current_screen).then_some(hwnd))
+                .collect()
+        });
+        if matches!(self.scope, Scope::All | Scope::Folders) {
+            self.model.filter(&self.query.text);
+        } else {
+            self.model.select(0);
+        }
+    }
+
+    fn jump_rows(&self) -> Vec<Item> {
+        if self.scope != Scope::Jump {
+            return vec![];
+        }
+        let q = self.query.text.to_lowercase();
+        let terms: Vec<_> = q.split_whitespace().collect();
+        let path = PathBuf::from(self.query.text.trim().trim_matches('"'));
+        let typed = path.is_absolute().then(|| search::folder(path));
+        let folders = self
+            .recent
+            .iter()
+            .filter(|p| {
+                terms.is_empty()
+                    || model::Matcher::new(&p.to_string_lossy())
+                        .rank(&terms)
+                        .is_some()
+            })
+            .take(64)
+            .cloned()
+            .map(search::folder);
+        search::combine(typed.into_iter().collect(), folders.collect())
+    }
+
+    fn receive(&mut self, id: u64, items: Vec<Item>, done: bool) -> bool {
+        if self.revision != id {
+            return false;
+        }
+        let previous = self.selected();
+        self.items = search::combine(self.jump_rows(), items);
+        self.pending = !done;
+        self.restore_selection(previous);
         true
     }
 
-    fn notice(&self) -> Option<&'static str> {
+    fn search(&mut self, _: &mut Tx) {
+        self.last_key = Instant::now();
+        self.page = Page::List;
+        self.error = None;
+        self.confirm = None;
+        self.wheel = 0.;
+        self.filter();
+        self.revision = self.revision.wrapping_add(1);
+        self.items = self.jump_rows();
+        let req = search::Request {
+            scope: self.scope,
+            query: self.query.text.clone(),
+            apps: self.prefs.on(Setting::Apps),
+            files: self.prefs.on(Setting::Files),
+            everything: self.prefs.on(Setting::Everything),
+        };
+        self.pending = req.wants_apps() || req.files_query().is_some();
         #[cfg(windows)]
-        if self.error.is_none() {
-            if !self.resident {
-                return Some("托盘不可用，关闭面板即退出");
-            }
-            if self.shortcut_failed {
-                return Some("快捷键不可用，请从托盘打开");
-            }
+        if !self
+            .desktop
+            .search
+            .submit(self.revision, self.pending.then_some(req), false)
+            && self.pending
+        {
+            self.pending = false;
+            self.error = Some("搜索服务不可用");
         }
-        self.error
+        #[cfg(not(windows))]
+        if self.pending {
+            self.receive(self.revision, search::preview(&req), true);
+        }
+        self.update_list();
+    }
+    fn select(&mut self, i: usize) {
+        if i >= self.count() {
+            return;
+        }
+        self.model.select(i);
+        self.hover_first = None;
+        self.last_key = Instant::now();
+        self.error = None;
+        self.confirm = None;
+        self.update_list();
+    }
+    // Keep the same row under the pointer for a click or drag hover.
+    fn hover(&mut self, i: usize) {
+        if self.visible().contains(&i) && i != self.model.index() {
+            self.hover_first = Some(self.visible().start);
+            self.model.select(i);
+            self.confirm = None;
+            self.error = None;
+        }
+    }
+    fn step(&mut self, by: i32, wrap: bool) {
+        self.hover_first = None;
+        self.model.advance(by, self.count(), wrap);
+        self.confirm = None;
+        self.error = None;
+        self.last_key = Instant::now();
+        self.update_list();
+    }
+    fn set_scope(&mut self, scope: Scope, tx: &mut Tx) {
+        if self.scope == Scope::Jump {
+            return;
+        }
+        self.scope = scope;
+        self.search(tx);
+        #[cfg(windows)]
+        if matches!(scope, Scope::All | Scope::Folders) {
+            self.request_folders();
+        }
+        tx.focus_when_shown("query", false);
+    }
+    fn toggle_folders(&mut self, tx: &mut Tx) {
+        self.set_scope(
+            if self.scope == Scope::Folders {
+                Scope::All
+            } else {
+                Scope::Folders
+            },
+            tx,
+        );
+    }
+    fn running_app(&self, item: &Item) -> Option<&Entry> {
+        if item.kind != Kind::App {
+            return None;
+        }
+        // Only associate an unambiguous executable or shortcut name.
+        let name = item.path.file_stem()?.to_str()?;
+        self.model.entries().iter().find(|e| {
+            e.process.eq_ignore_ascii_case(name) || e.process.eq_ignore_ascii_case(&item.title)
+        })
+    }
+
+    fn notice(&self) -> Option<&'static str> {
+        if self.error.is_some() {
+            return self.error;
+        }
+        #[cfg(windows)]
+        if let Some(note) = self.desktop.notice {
+            return Some(note);
+        }
+        None
     }
 }
 
 fn app() -> App<State> {
-    // Keep labels legible even before system CJK fonts have loaded.
     rune::text::add_static_font(include_bytes!("../assets/AltPaneUI.otf"));
     App::new(AppSpec {
         families: ("Inter, AltPane UI", "ui-monospace"),
@@ -180,19 +425,21 @@ fn app() -> App<State> {
         ..AppSpec::new("AltPane Rune", SIZE, init, view::panel)
     })
 }
-
 fn main() {
     #[cfg(windows)]
-    shell::run(app());
+    {
+        if folders::helper() {
+            return;
+        }
+        shell::run(app());
+    }
     #[cfg(not(windows))]
     app().run();
 }
-
 #[cfg(windows)]
 fn init() -> State {
-    unreachable!("shell::run installs the native state factory before starting Rune")
+    unreachable!("The Windows shell installs the state factory before launch")
 }
-
 // No native calls, shortcuts or tray in the portable renderer test harness.
 #[cfg(not(windows))]
 fn init() -> State {
@@ -217,116 +464,34 @@ fn init() -> State {
         minimized,
     })
     .collect();
-    State {
-        model: Model::new(entries, 1),
-        query: search_field(),
-        icons: HashMap::new(),
-        error: None,
-        wheel: 0.0,
-        #[cfg(test)]
-        selection: None,
+
+    let mut state = State::new(Preferences::default());
+    state.original = entries;
+    state.previous = 1;
+    state.report = usage::Report {
+        cpu: 12.,
+        ram: 46.,
+        ..Default::default()
+    };
+    let sampler = usage::Sampler::new(|_| {});
+    state.report.minutes = sampler.minutes();
+    sampler.watch(&state.original);
+    for (i, e) in state.original.iter().enumerate() {
+        state.report.processes.insert(
+            e.pid,
+            usage::Load {
+                cpu: [4.8, 0.2, 9.3, 0.1, 0.8, 0., 0.1, 0.][i],
+                mb: [628, 94, 1260, 65, 298, 22, 94, 44][i],
+            },
+        );
     }
+    state
+        .model
+        .paths
+        .insert(2, r"C:\Users\Alex\Downloads".into());
+    state.organize();
+    state
 }
 
 #[cfg(all(test, not(windows), feature = "preview"))]
-mod tests {
-    use super::*;
-    use rune::{Env, Mods, Runtime};
-
-    fn start() -> Runtime<State> {
-        let mut ui = app().headless_runtime(SIZE, Env::new(true, 1.0));
-        ui.frame(0.0);
-        ui
-    }
-
-    fn press(ui: &mut Runtime<State>, key: Key) {
-        ui.key(KeyEvent {
-            key,
-            mods: Mods::default(),
-        });
-        ui.frame(1.0 / 60.0);
-    }
-
-    #[test]
-    fn type_search_clear_and_move_selection() {
-        let mut ui = start();
-        assert_eq!(ui.state.model.index(), 1);
-        press(&mut ui, Key::Text("xz explorer".into()));
-        assert_eq!(ui.state.model.rows().len(), 1);
-        assert_eq!(ui.state.model.selected().unwrap().title, "下载");
-        press(&mut ui, Key::Escape);
-        assert!(ui.state.query.text.is_empty());
-        assert_eq!(ui.state.model.index(), 1);
-        press(&mut ui, Key::Tab);
-        assert_eq!(ui.state.model.index(), 2);
-        ui.key(KeyEvent {
-            key: Key::Tab,
-            mods: Mods {
-                shift: true,
-                ..Default::default()
-            },
-        });
-        ui.frame(1.0 / 60.0);
-        assert_eq!(ui.state.model.index(), 1);
-        press(&mut ui, Key::Up);
-        press(&mut ui, Key::Up);
-        assert_eq!(ui.state.model.index(), 7);
-        assert!(ui.find("window-8-17").is_some());
-        assert!(ui.find("window-1-10").is_none());
-        press(&mut ui, Key::Down);
-        assert_eq!(ui.state.model.index(), 0);
-        assert!(ui.find("window-1-10").is_some());
-    }
-
-    #[test]
-    fn enter_ignores_empty_results_and_commits_selection() {
-        let mut ui = start();
-        press(&mut ui, Key::Text("no matches here".into()));
-        assert_eq!(ui.state.model.rows().len(), 0);
-        press(&mut ui, Key::Enter);
-        assert_eq!(ui.state.selection, None);
-        press(&mut ui, Key::Escape);
-        press(&mut ui, Key::PageDown);
-        assert_eq!(ui.state.model.index(), 7);
-        press(&mut ui, Key::Enter);
-        assert_eq!(ui.state.selection, Some(8));
-    }
-
-    #[test]
-    fn folder_mode_keeps_query_and_focus_after_refresh() {
-        let mut ui = start();
-        ui.key(KeyEvent {
-            key: Key::Command('e'),
-            mods: Mods {
-                cmd: true,
-                ctrl: true,
-                ..Default::default()
-            },
-        });
-        ui.frame(1.0 / 60.0);
-        assert!(ui.state.model.folders_only);
-        assert_eq!(ui.state.model.rows().len(), 2);
-        press(&mut ui, Key::Text("wd".into()));
-        assert_eq!(ui.state.model.selected().unwrap().title, "文档");
-        ui.click("refresh");
-        ui.frame(1.0 / 60.0);
-        assert_eq!(ui.state.model.rows().len(), 1);
-        ui.click("folders");
-        ui.frame(1.0 / 60.0);
-        assert!(!ui.state.model.folders_only);
-        assert_eq!(ui.state.query.text, "wd");
-        press(&mut ui, Key::Escape);
-        press(&mut ui, Key::Text("Edge".into()));
-        assert_eq!(ui.state.model.selected().unwrap().process, "msedge");
-    }
-
-    #[test]
-    fn mouse_activates_the_visible_row_even_if_another_is_selected() {
-        let mut ui = start();
-        press(&mut ui, Key::Text("explorer".into()));
-        assert_eq!(ui.state.model.rows().len(), 2);
-        ui.click("window-7-16");
-        ui.frame(1.0 / 60.0);
-        assert_eq!(ui.state.selection, Some(7));
-    }
-}
+mod ui_tests;
