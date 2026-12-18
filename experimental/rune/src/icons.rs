@@ -8,7 +8,7 @@ use std::{
 type Key = (isize, u32);
 
 // 64 * 32 * 32 * 4 = 256 KiB of image data. Never retain borrowed Win32
-// handles. Expire quickly because apps can change icons (or recycle HWNDs).
+// handles. Limit reuse across panel opens because apps can recycle HWNDs.
 const CACHE_SIZE: usize = 64;
 const REUSE: Duration = Duration::from_secs(5);
 
@@ -23,11 +23,17 @@ impl<T> Recent<T> {
         self.0.push_back((key, time, image));
     }
 
-    fn get(&self, key: Key, now: Instant) -> Option<&T> {
+    // Apply the age limit between window snapshots, not between wheel
+    // notches. Rows scrolling back into view should keep their loaded pixels.
+    fn expire(&mut self, now: Instant) {
+        self.0
+            .retain(|(_, time, _)| now.saturating_duration_since(*time) < REUSE);
+    }
+
+    fn get(&self, key: Key) -> Option<&T> {
         self.0
             .iter()
             .rev()
-            .take_while(|(_, time, _)| now.saturating_duration_since(*time) < REUSE)
             .find(|(other, _, _)| *other == key)
             .map(|(_, _, image)| image)
     }
@@ -151,6 +157,7 @@ mod worker {
 
         pub fn reset(&mut self) {
             self.queue.lock().unwrap().reset();
+            self.recent.expire(Instant::now());
         }
 
         pub fn request<'a>(
@@ -173,10 +180,9 @@ mod worker {
                 .deferred
                 .retain(|key| queue_state.visible.contains(key));
             icons.retain(|key, _| queue_state.visible.contains(key));
-            let now = Instant::now();
             for &key in &queue_state.visible {
                 if !queue_state.started.contains(&key)
-                    && let Some(icon) = self.recent.get(key, now)
+                    && let Some(icon) = self.recent.get(key)
                 {
                     icons.insert(key, icon.clone());
                     queue_state.started.insert(key);
@@ -722,16 +728,22 @@ mod tests {
         let mut cache = Recent(Default::default());
         let time = Instant::now();
         cache.remember((1, 10), time, "a");
-        assert_eq!(cache.get((1, 10), time), Some(&"a"));
-        assert_eq!(cache.get((1, 20), time), None);
-        assert_eq!(cache.get((1, 10), time + REUSE), None);
-        cache.remember((1, 10), time, "b");
-        assert_eq!(cache.get((1, 10), time), Some(&"b"));
+        assert_eq!(cache.get((1, 20)), None);
+        // A slow scroll can outlive REUSE. The oldest row is still usable
+        // until the window list is reset; a newer icon survives that reset.
+        let later = time + REUSE;
+        cache.remember((2, 10), later, "b");
+        assert_eq!(cache.get((1, 10)), Some(&"a"));
+        cache.expire(later);
+        assert_eq!(cache.get((1, 10)), None);
+        assert_eq!(cache.get((2, 10)), Some(&"b"));
+        cache.remember((2, 10), later, "c");
+        assert_eq!(cache.get((2, 10)), Some(&"c"));
         for h in 2..=(CACHE_SIZE as isize + 1) {
-            cache.remember((h, 10), time, "c");
+            cache.remember((h, 20), later, "d");
         }
         assert_eq!(cache.0.len(), CACHE_SIZE);
-        assert_eq!(cache.get((1, 10), time), None);
+        assert_eq!(cache.get((2, 10)), None);
     }
 
     #[cfg(windows)]

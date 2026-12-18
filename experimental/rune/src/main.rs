@@ -419,8 +419,19 @@ impl State {
     fn step(&mut self, by: i32, wrap: bool) {
         self.resume_file = None;
         self.file_feedback = None;
-        self.hover_first = None;
-        self.model.advance(by, self.count(), wrap);
+        let count = self.count();
+        // After a hover the selection can be anywhere in the viewport.
+        // Recentering it on the next notch can scroll several rows backwards.
+        self.hover_first = self
+            .hover_first
+            .filter(|_| !wrap && matches!(by, -1 | 1))
+            .map(|_| {
+                self.visible()
+                    .start
+                    .saturating_add_signed(by as isize)
+                    .min(count.saturating_sub(VISIBLE))
+            });
+        self.model.advance(by, count, wrap);
         self.confirm = None;
         self.error = None;
         self.last_key = Instant::now();

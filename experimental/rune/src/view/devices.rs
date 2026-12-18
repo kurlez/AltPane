@@ -198,8 +198,10 @@ pub(super) fn view(s: &State) -> El {
         .padding(11.)
         .gap(2.)
         .key("device-list")
-        .on_wheel(|s: &mut State, ev, _| {
+        .instant_changes()
+        .on_wheel(|s: &mut State, ev, tx| {
             if ev.dy != 0. {
+                tx.color_motion(rune::Spring::NONE);
                 s.bt.step(if ev.dy < 0. { 1 } else { -1 })
             }
             true

@@ -214,6 +214,81 @@ fn hover_does_not_scroll_a_different_target_under_the_pointer() {
     press(&mut ui, Key::Down);
     assert!(ui.state.visible().contains(&6));
 }
+
+fn wheel(ui: &mut Runtime<State>, delta: i32) {
+    ui.wheel_event(
+        rune::WheelEvent::new(0., -40. * delta as f32)
+            .at(320., 230.)
+            .precise(false)
+            .notch(true),
+    );
+}
+
+#[test]
+fn wheel_reversals_keep_exactly_one_icon_per_visible_row() {
+    let mut ui = app().headless_runtime(SIZE, Env::new(true, 1.0));
+    ui.set_strict_keys(true);
+    ui.set_paint_keep_strict(true);
+    for e in &mut ui.state.original {
+        e.folder = false;
+        let pixels = Pixels::from_rgba(32, 32, [e.pid as u8, 90, 210, 255].repeat(32 * 32));
+        ui.state.icons.insert((e.hwnd, e.pid), pixels);
+    }
+    ui.state.organize();
+    ui.frame(0.);
+    // Inspect the very next paint. Waiting for springs to settle hides the bug.
+    for delta in [1, 1, 1, 1, -1, 1, -1, -1, -1, -1] {
+        let previous = ui.state.model.index();
+        wheel(&mut ui, delta);
+        let frame = ui.frame_snapshot(1. / 120.).snapshot;
+        assert_eq!(
+            ui.state.model.index(),
+            previous.checked_add_signed(delta as isize).unwrap()
+        );
+        let icons: Vec<_> = frame
+            .commands
+            .iter()
+            .filter_map(|cmd| match cmd {
+                rune::PaintCommand::Image { rect, rgba8, .. } if rect[2] == 32. => {
+                    Some((*rect, rgba8[0]))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(icons.len(), VISIBLE, "{icons:?}");
+        let rows: Vec<_> = ui
+            .elements()
+            .into_iter()
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("window-")))
+            .collect();
+        assert_eq!(rows.len(), VISIBLE);
+        for (row, (icon, pid)) in rows.iter().zip(icons) {
+            assert!(row.key.as_ref().unwrap().ends_with(&format!("-{pid}")));
+            assert!(!row.exiting);
+            assert_eq!(row.rect, row.target);
+            assert_eq!(icon[1] + icon[3] / 2., row.rect[1] + row.rect[3] / 2.);
+        }
+    }
+}
+
+#[test]
+fn wheel_after_hover_never_scrolls_the_list_in_reverse() {
+    let mut ui = start();
+    press(&mut ui, Key::End);
+    let first = ui.state.visible().start;
+    ui.state.hover(first);
+    wheel(&mut ui, 1);
+    ui.frame(1. / 60.);
+    assert_eq!(ui.state.model.index(), first + 1);
+    assert_eq!(ui.state.visible().start, first);
+    press(&mut ui, Key::Home);
+    ui.state.hover(VISIBLE - 1);
+    wheel(&mut ui, -1);
+    ui.frame(1. / 60.);
+    assert_eq!(ui.state.model.index(), VISIBLE - 2);
+    assert_eq!(ui.state.visible().start, 0);
+}
+
 #[test]
 fn local_screen_can_filter_windows_without_changing_the_query() {
     let mut ui = start();

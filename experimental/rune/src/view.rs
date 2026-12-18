@@ -526,9 +526,11 @@ fn results(s: &State) -> El {
         .h_full()
         .padding(11.)
         .gap(2.)
-        .on_wheel(|s: &mut State, ev, _| {
+        .on_wheel(|s: &mut State, ev, tx| {
             s.wheel -= ev.dy;
             if s.wheel.abs() >= 20. || (!ev.precise && ev.dy != 0.) {
+                // Keep the selection highlight on the current row during rapid reversals.
+                tx.color_motion(rune::Spring::NONE);
                 s.step(if s.wheel > 0. { 1 } else { -1 }, false);
                 s.wheel = 0.;
             }
@@ -556,7 +558,9 @@ fn results(s: &State) -> El {
             list = list.child(item(s, i, pick));
         }
     }
-    let mut body = row().h(356.).w_full();
+    // A wheel notch swaps rows before the previous layout spring settles.
+    // Mount and remove rows together, keeping their keys for input targeting.
+    let mut body = row().h(356.).w_full().instant_changes();
     if s.sidebar() {
         body = body.child(sidebar(s));
     }
