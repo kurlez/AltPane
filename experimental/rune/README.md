@@ -1,16 +1,18 @@
-# AltPane Rune 0.5.1 实验版
+# AltPane Rune 0.5.2 实验版
 
 Windows x64 窗口切换器，使用 Rust、[Rune](https://github.com/anomalyco/rune/tree/ee8292efbc2fae95cba793cdda7db67c8221f25f) 和 Win32。Rune 固定到 [OpenCode 2.6.0](https://opencode.ai/changelog/v2.6.0) 桌面客户端使用的提交。WPF 版与实验版分开安装、分开保存设置。
 
 <img src="preview.png" alt="AltPane Rune 的示例窗口、资源管理器路径和常用应用侧栏" width="764">
 
-图中使用示例数据。0.5.1 修复了滚轮快速换向时图标和标题重叠的问题。切换窗口和蓝牙设备列表会直接显示新行，选中标记跟随滚轮即时更新。悬停选中一行后，首次滚动不会再反向跳动。面板打开期间缓存最近读取的 64 个窗口图标，滚回上一页时直接复用。
+图中使用示例数据。0.5.2 修复了滚动或切换页面时，一排应用图标盖住标题、工具栏和操作按钮的问题。新版将图标和半透明图层分开绘制，进出设置时同步更新标题栏、工具栏和列表。
+
+快速滚动时，窗口和蓝牙设备列表会直接显示新行，选中标记跟随滚轮即时更新。面板打开期间缓存最近读取的 64 个窗口图标，滚回上一页时直接复用。
 
 资源管理器窗口和文件夹搜索结果直接绘制黄色文件夹，无需等待系统返回图标。Windows 版会在后台读取可见窗口、常用应用和应用搜索结果的图标。除了程序和快捷方式，还会尝试从任务栏登记的应用标识和商店应用资源中取图。深色透明图标会加浅色衬底。程序内置 ChatGPT、飞书、Claude 和 DeepSeek 的备用图标，无需联网。
 
 ## 安装与升级
 
-- **第一次安装**。如果旧的便携版还在运行，请先在面板按 **Ctrl+Q** 退出，再双击 `AltPane-Rune-Setup-0.5.1-x64.exe`。安装器会在当前用户的 `%LOCALAPPDATA%\Programs\AltPane Rune` 安装程序，并添加开始菜单快捷方式。无需管理员权限。安装包未签名。
+- **第一次安装**。如果旧的便携版还在运行，请先在面板按 **Ctrl+Q** 退出，再双击 `AltPane-Rune-Setup-0.5.2-x64.exe`。安装器会在当前用户的 `%LOCALAPPDATA%\Programs\AltPane Rune` 安装程序，并添加开始菜单快捷方式。无需管理员权限。安装包未签名。
 - **覆盖升级**。以后直接运行较新的安装包。安装器会请求 0.5.0 及以上的 Rune 实例退出，文件操作还在进行时会等待完成。若提示文件被占用，请等操作完成再重试。相同版本可以重装，安装器会阻止意外降级。
 - **保留数据**。便携版和安装版共用设置和使用记录。已开启的 Rune 登录启动项会指向安装版。原来未开启的保持关闭。安装器不会删除下载目录里的旧便携版或修改 WPF 版。安装完成后请从开始菜单打开新版。
 - **卸载**。从 Windows 的“设置 → 应用 → 已安装的应用”卸载 AltPane Rune。卸载会移除程序、开始菜单快捷方式和指向本安装目录的启动项，保留设置和使用记录。
@@ -112,7 +114,7 @@ cargo build --release --locked
 
 构建会读取仓库里的应用图标及 AltPane.Core 拼音数据。发布时请附带 `THIRD-PARTY-NOTICES.txt` 和仓库根目录的 `LICENSE`。Windows 程序没有 Electron、WebView 或 .NET 运行时依赖。
 
-在同一目录运行 `python tools/build_installer.py` 可生成安装包与 SHA-256 文件，默认输出至 `target\installer`。需要 Python 3.11+、支持 amd64-unicode 的 NSIS 3.11+，并将 `makensis` 放入 PATH 或用 `--makensis` 指定。使用 MinGW 交叉编译时加 `--target x86_64-pc-windows-gnu`。版本来自 Cargo.toml。脚本检查发布构建是否带有 Rune 的 `uber-shaders` 图像支持。
+在同一目录运行 `python tools/build_installer.py` 可生成安装包与 SHA-256 文件，默认输出至 `target\installer`。需要 Python 3.11+、支持 amd64-unicode 的 NSIS 3.11+，并将 `makensis` 放入 PATH 或用 `--makensis` 指定。使用 MinGW 交叉编译时加 `--target x86_64-pc-windows-gnu`。版本来自 Cargo.toml。脚本检查 Rune 渲染器是否同时支持图标绘制（`uber-shaders`）和图层合成（`layer-effects`）。
 
 仓库已包含固定标签使用的精简字体 `assets/AltPaneUI.otf`。如需在更改标签后重新生成，可在装有 Python fonttools 的环境中运行 `python tools/subset_font.py /path/to/NotoSansCJK-Regular.ttc`。字体来源和许可见 `THIRD-PARTY-NOTICES.txt`。
 
@@ -127,6 +129,8 @@ cargo run --locked --features preview -- --snap /tmp/altpane-rune.png
 python3 tools/check_icons.py target/debug/altpane-rune --require-gpu
 RUNE_CPU_FIRST=only python3 tools/check_icons.py target/debug/altpane-rune
 ```
+
+`check_icons.py` 使用洋红色测试图标，逐帧检查进出设置和快速反向滚动时是否有图标像素出现在图标列外。GPU 与 CPU 的渲染路径不同，需要分别测试。
 
 在真实 Windows 上评估时，建议同时记录首次启动和反复唤起的耗时、隐藏一分钟后的内存、图标加载时的按键响应。可用多个资源管理器窗口、最小化窗口、打开后随即关闭的窗口以及不同缩放比例的显示器分别复测。界面回归测试不能衡量 Windows 前台切换的成功率。
 

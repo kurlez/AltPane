@@ -558,9 +558,7 @@ fn results(s: &State) -> El {
             list = list.child(item(s, i, pick));
         }
     }
-    // A wheel notch swaps rows before the previous layout spring settles.
-    // Mount and remove rows together, keeping their keys for input targeting.
-    let mut body = row().h(356.).w_full().instant_changes();
+    let mut body = row().h(356.).w_full();
     if s.sidebar() {
         body = body.child(sidebar(s));
     }
@@ -702,6 +700,7 @@ pub fn panel(s: &State, _: &mut Cx<State>) -> El {
     }
     let header = if s.page == Page::Settings {
         row()
+            .key("settings-header")
             .w_full()
             .h(62.)
             .center_y()
@@ -710,17 +709,26 @@ pub fn panel(s: &State, _: &mut Cx<State>) -> El {
             .child(spacer())
             .child(button("返回   Esc", false).on_press(State::escape))
     } else {
-        search(s)
+        search(s).key("search-header")
     };
     let tabs = if s.page == Page::Settings {
-        row().w_full().px(22.).h(40.).center_y().child(small(
-            "接管系统快捷键前，请先退出 WPF 版。Ctrl+Shift+H 可暂停或恢复接管。",
-        ))
+        row()
+            .key("settings-hint")
+            .w_full()
+            .px(22.)
+            .h(40.)
+            .center_y()
+            .child(small(
+                "接管系统快捷键前，请先退出 WPF 版。Ctrl+Shift+H 可暂停或恢复接管。",
+            ))
     } else {
-        toolbar(s)
+        toolbar(s).key("toolbar")
     };
     col()
         .key("panel")
+        // Replace the header, toolbar and list together. A wheel notch or a
+        // page switch can arrive while the previous rows are still fading.
+        .instant_changes()
         .on_key_preview(|s: &mut State, ev, tx| s.page == Page::Settings && s.key(ev, tx))
         .w_full()
         .h_full()

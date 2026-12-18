@@ -272,6 +272,22 @@ fn wheel_reversals_keep_exactly_one_icon_per_visible_row() {
 }
 
 #[test]
+fn switching_settings_replaces_the_entire_list_on_the_first_frame() {
+    let mut ui = start();
+    ui.set_strict_keys(true);
+    for _ in 0..3 {
+        wheel(&mut ui, 1);
+        ui.frame(1. / 120.);
+        click(&mut ui, "settings");
+        assert_eq!(ui.state.page, Page::Settings);
+        assert!(ui.elements().iter().all(|e| !e.exiting));
+        press(&mut ui, Key::Escape);
+        assert_eq!(ui.state.page, Page::List);
+        assert!(ui.elements().iter().all(|e| !e.exiting));
+    }
+}
+
+#[test]
 fn wheel_after_hover_never_scrolls_the_list_in_reverse() {
     let mut ui = start();
     press(&mut ui, Key::End);

@@ -19,18 +19,19 @@ def release(target):
         cwd=ROOT, check=True, stdout=subprocess.PIPE,
     )
     exe = None
-    images = False
+    required = {"uber-shaders", "layer-effects"}
+    missing = required
     for line in result.stdout.splitlines():
         msg = json.loads(line)
         if msg["reason"] != "compiler-artifact":
             continue
         name = msg["target"]["name"]
         if name == "rune_render":
-            images = "uber-shaders" in msg["features"]
+            missing = required.difference(msg["features"])
         if name == "altpane-rune" and msg["executable"]:
             exe = Path(msg["executable"])
-    if not images:
-        raise SystemExit("Rune GPU image rendering missing (rune-render/uber-shaders)")
+    if missing:
+        raise SystemExit("Missing rune-render features: " + ", ".join(sorted(missing)))
     if not exe:
         raise SystemExit("Cargo did not produce altpane-rune.exe")
     return exe
